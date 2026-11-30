@@ -8,6 +8,7 @@
 //    3:                 fallo del sensor de temperatura/humedad
 //    4:media            media de las 10 últimas temperaturas (solo si se calcula en el satélite)
 //    5:sensor           fallo del sensor de distancia 1 o 2 (no responde)
+//    6:x:y:z            posición del satélite (m)
 //    8:                 mensaje corrupto (el checksum no coincide)
 //    9:                 latido (cada 2 s, siempre): la conexión sigue viva
 //
@@ -21,6 +22,9 @@
 //    8:milisegundos     nuevo periodo del radar (15-200 ms por grado)
 //    9:                 modo rastreo: el radar vuelve a barrer (no confundir con el latido, que va al revés)
 //    5:1 / 5:0          la media la calcula el satélite (1) o tierra (0)
+//    10:                parar envío de la posición
+//    11:                reanudar envío de la posición
+//    12:segundos        nuevo periodo de envío de la posición (1-60 s)
 // =====================================================================
 
 #include <SoftwareSerial.h>                // comunicación con el satélite
@@ -55,6 +59,7 @@ void setup() {
    enviarMensaje("3:");             // al arrancar tierra, el satélite deja de enviar T/H
    enviarMensaje("6:");             // y para el radar, hasta que se pulse INICIAR
    enviarMensaje("9:");             // y vuelve al modo rastreo, por si estaba en orientación fija
+   enviarMensaje("10:");               // y para el envío de la posición
    enviarMensaje("5:0");            // y la media la vuelve a calcular tierra (como empieza Python)
    pinMode(led1, OUTPUT);
    Serial.setTimeout(50);              // readStringUntil espera como mucho 50 ms

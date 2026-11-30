@@ -67,8 +67,9 @@ distancias_radar = [0] * 36   # última distancia medida en cada ángulo (0º, 1
 angulo_actual = 0             # último ángulo del sensor 1 recibido (para la línea de barrido)
 ultimo_fallo_dist = [0, 0, 0] # momento del último "5:n" de cada sensor de distancia (se usan [1] y [2])
 TIEMPO_FALLO_DIST = 2         # si en 2 s no llega otro "5:n", el sensor vuelve a funcionar
-pos_x = []                    # coordenadas X de la órbita (m)
-pos_y = []                    # coordenadas Y de la órbita (m)
+posiciones = []               # puntos de la órbita: cada elemento es [x, y] (km)
+MAX_PUNTOS_ORBITA = 70        # solo se guardan los últimos 70 (algo más de una vuelta a 1 s)
+periodo_posicion = 1          # último periodo de posición enviado al satélite (s)
 
 # --- Cola circular con las 10 últimas temperaturas ---
 TAM_COLA = 10           # cuántas temperaturas entran en la media
@@ -83,6 +84,10 @@ limite = 28.0           # límite de temperatura (lo fija el usuario)
 consecutivos = 0        # cuántas medias seguidas superan el límite
 alarma_activa = False   # True si 3 medias seguidas superan el límite
 media_en_satelite = False   # False = la media la calcula tierra; True = la calcula el satélite
+sin_media = 0           # T/H seguidas que han llegado sin su "4:" (cuando calcula el satélite)
+MAX_SIN_MEDIA = 3       # a partir de 3 seguidas: aviso y se reenvía "5:1"
+aviso_media = False     # True = el satélite debería mandar la media y no lo hace
+reenviar_media = False  # True = dibujar() tiene que reenviar "5:1" (las órdenes se envían desde la ventana)
 
 
 # --- COLA CIRCULAR: cuando está llena se sustituye la más antigua ---
@@ -127,6 +132,7 @@ def comprobar_alarma(media):
 # --- RECEPCIÓN: lee el mensaje y actúa en consecuencia ---
 def recepcion():
     global i, alarma_sensor, ultimo_mensaje, angulo_actual, ultimo_corrupto
+    global sin_media, aviso_media, reenviar_media
     while True:
         try:
             linea = ser.readline().decode('utf-8').rstrip()   # espera como mucho 1 s
@@ -149,10 +155,20 @@ def recepcion():
                 anadir_cola(temperatura)                      # la cola se rellena siempre
                 if not media_en_satelite and cuantos_cola == TAM_COLA:
                     registrar_media(calcular_media())         # la calcula tierra
+
+                # --- vigilancia: si calcula el satélite, tras cada T/H debería llegar un "4:" ---
+                if media_en_satelite and cuantos_cola == TAM_COLA:
+                    sin_media = sin_media + 1                 # una T/H más sin media (el "4:" la pondrá a 0)
+                    if sin_media >= MAX_SIN_MEDIA:
+                        aviso_media = True
+                        if sin_media % MAX_SIN_MEDIA == 0:    # reintenta cada 3 T/H, no en todas
+                            reenviar_media = True
             elif codigo == 4:                                 # la calcula en el satélite
                 media = float(partes[1])
                 if media_en_satelite:                         # solo se usa si la ha pedido el usuario
                     registrar_media(media)
+                    sin_media = 0                             # ha llegado la media: todo correcto
+                    aviso_media = False
             elif codigo == 3:                                 # fallo del sensor
                 alarma_sensor = True
             elif codigo == 2:                                 # dato del radar
@@ -173,8 +189,11 @@ def recepcion():
                         for k in range(19, 36):               # 190º a 350º
                             distancias_radar[k] = 0
             elif codigo == 6:                                 # posición del satélite
-                pos_x.append(float(partes[1]))
-                pos_y.append(float(partes[2]))
+                x = float(partes[1]) / 1000               # de metros a km (números más cortos en los ejes)
+                y = float(partes[2]) / 1000
+                posiciones.append([x, y])                     # el punto entero de una vez
+                if len(posiciones) > MAX_PUNTOS_ORBITA:       # demasiados: se quita el más antiguo
+                    del posiciones[0]
             elif codigo == 8:                                 # mensaje corrupto (lo avisa el Arduino de tierra)
                 ultimo_corrupto = time.time()
             # código 9 (latido): solo sirve para actualizar ultimo_mensaje
@@ -184,6 +203,7 @@ def recepcion():
 
 # ---- DIBUJAR: números, gráficas y alarmas ---
 def dibujar():
+    global reenviar_media
     # --- Gráfica de temperatura y humedad ---
     n = len(humedades)                                # humedades se rellena la última
     lineaTemp.set_data(eje_x[:n], temperaturas[:n])
@@ -199,10 +219,26 @@ def dibujar():
         donde = " (tierra)"
     if alarma_activa:                                                        # 3 medias seguidas por encima del límite
         estadoMedia.config(text="●  ALARMA: temperatura media alta" + donde, fg=C_ALARMA)
+    elif aviso_media:                                                        # el satélite no manda la media
+        estadoMedia.config(text="●  ⚠ El satélite no envía la media (reintentando)", fg=C_ALARMA)
     elif hilo_iniciado:
         estadoMedia.config(text="●  Temp. media: OK" + donde, fg=C_RADAR)
 
+    if reenviar_media:                                                       # lo ha pedido el hilo de recepción
+        reenviar_media = False
+        enviar("5:1")                                                        # se repite la orden perdida
+
     ax.set_xlim(max(0, i - 100), max(100, i))                               # se ven solo las últimas 100 muestras
+
+    # --- eje de temperatura: siempre se ven el límite y las temperaturas visibles ---
+    bajo = limite                                     # empieza con el límite...
+    alto = limite
+    for t in temperaturas[max(0, n - 100):n]:         # ...y busca el mínimo y el máximo de las últimas 100
+        if t < bajo:
+            bajo = t
+        if t > alto:
+            alto = t
+    ax.set_ylim(min(15, bajo - 2), max(35, alto + 2)) # como mínimo 15-35 °C, con 2 °C de margen
     canvas.draw_idle()                                                      # vuelve a dibujar la gráfica
 
     # --- Números de temperatura y humedad + ALARMA DEL SENSOR ---
@@ -251,11 +287,18 @@ def dibujar():
         estadoRadar.config(text="●  Radar: OK", fg=C_RADAR)
 
     # --- Órbita del satélite ---
-    p = len(pos_y)                                    # pos_y se rellena la última
-    if p > 0:
-        lineaOrbita.set_data(pos_x[:p], pos_y[:p])                 # toda la trayectoria
-        puntoSatelite.set_data([pos_x[p - 1]], [pos_y[p - 1]])     # último punto
-        canvasOrbita.draw_idle()                                   # vuelve a dibujar la órbita
+    puntos = posiciones[:]                            # copia: el hilo de recepción puede cambiar la lista
+    xs = []
+    ys = []
+    for punto in puntos:                              # separa las X y las Y para matplotlib
+        xs.append(punto[0])
+        ys.append(punto[1])
+    lineaOrbita.set_data(xs, ys)                      # trayectoria reciente
+    if len(puntos) > 0:
+        puntoSatelite.set_data([xs[-1]], [ys[-1]])    # último punto
+    else:
+        puntoSatelite.set_data([], [])                # lista vacía (recién reanudado): sin punto
+    canvasOrbita.draw_idle()                          # vuelve a dibujar la órbita
 
     # --- ALARMA DE CONEXIÓN Y MENSAJES CORRUPTOS ---
     if hilo_iniciado:                                 # solo se vigila tras pulsar INICIAR
@@ -321,6 +364,7 @@ def ReanudarRadarClick(evento):
     mensaje.config(text="Radar en marcha", fg="white")
 
 def AplicarClick(evento):                               # comprueba los tres periodos y, si están bien, los envía
+    global periodo_posicion
     periodo_th = leerEntero(entradaTemp, "Periodo T/H", 1, 60)
     if periodo_th is None:                              # el aviso ya está en mensaje
         return
@@ -330,6 +374,9 @@ def AplicarClick(evento):                               # comprueba los tres per
     periodo_pos = leerEntero(entradaPos, "Periodo posición", 1, 60)
     if periodo_pos is None:
         return
+    if periodo_pos != periodo_posicion:                 # cambia el periodo: los puntos viejos ya no encajan
+        posiciones.clear()                              # se empieza la trayectoria de nuevo
+        periodo_posicion = periodo_pos
     enviar("1:" + str(periodo_th))
     enviar("8:" + str(periodo_radar))
     enviar("12:" + str(periodo_pos))
@@ -355,6 +402,8 @@ def PararPosicionClick(evento):
     mensaje.config(text="Envío de la posición parado", fg="white")
 
 def ReanudarPosicionClick(evento):
+    posiciones.clear()                                  # sin esto, se uniría el último punto viejo con el
+                                                        # primero nuevo: una raya que cruza la Tierra
     enviar("11:")
     mensaje.config(text="Envío de la posición en marcha", fg="white")
 
@@ -367,15 +416,19 @@ def marcarModoMedia():
         botonMediaSatelite.config(bg=FONDO, fg=C_APLICAR)
 
 def MediaTierraClick(evento):        # la media la calcula tierra
-    global media_en_satelite
+    global media_en_satelite, sin_media, aviso_media
     media_en_satelite = False
+    sin_media = 0                                       # ya no se espera ningún "4:"
+    aviso_media = False
     enviar("5:0")
     marcarModoMedia()
     mensaje.config(text="La media la calcula tierra", fg="white")
 
 def MediaSateliteClick(evento):     # la media la calcula el satélite
-    global media_en_satelite
+    global media_en_satelite, sin_media, aviso_media
     media_en_satelite = True
+    sin_media = 0                                       # empieza a vigilar desde cero
+    aviso_media = False
     enviar("5:1")
     marcarModoMedia()
     mensaje.config(text="La media la calcula el satélite", fg="white")
@@ -483,16 +536,26 @@ estrellas.scatter([random.random() for _ in range(35)], [random.random() for _ i
 ax = fig.add_subplot(111, facecolor="none", frame_on=False, xlim=(0, 100), ylim=(15, 35))   #  más margen para ver el límite
 ax.grid(axis="y", color=BORDE)
 ax.tick_params(colors=TEXTO2, length=0)
-lineaTemp, = ax.plot([], [], color=C_TEMP, linewidth=2)
-lineaMedia, = ax.plot([], [], color=C_MEDIA, linewidth=2)                    # media de los 10 últimos
-lineaLimite, = ax.plot([], [], color=C_ALARMA, linestyle="--", linewidth=1)  # línea del límite
+ax.set_ylabel("Temperatura (°C)", color=C_TEMP)                              # eje izquierdo
+ax.set_xlabel("Nº de muestra", color=TEXTO2)
+lineaTemp, = ax.plot([], [], color=C_TEMP, linewidth=2, label="Temperatura")
+lineaMedia, = ax.plot([], [], color=C_MEDIA, linewidth=2, label="Media 10 últimas")      # media de los 10 últimos
+lineaLimite, = ax.plot([], [], color=C_ALARMA, linestyle="--", linewidth=1, label="Límite")  # línea del límite
 
 # Eje de la humedad (derecha)
 ax2 = ax.twinx()
 ax2.set_frame_on(False)
 ax2.set_ylim(0, 100)
 ax2.tick_params(colors=TEXTO2, length=0)
-lineaHum, = ax2.plot([], [], color=C_HUM, linewidth=2)
+ax2.set_ylabel("Humedad (%)", color=C_HUM)                                    # eje derecho
+lineaHum, = ax2.plot([], [], color=C_HUM, linewidth=2, label="Humedad")
+
+# Leyenda con las 4 líneas, FUERA de la gráfica (encima), en una sola fila para no tapar datos.
+# bbox_to_anchor=(0.5, 1.0) = punto de anclaje: centro horizontal (0.5) del borde de arriba (1.0)
+# loc="lower center"       = la leyenda se apoya en ese punto por su centro de abajo
+ax2.legend(handles=[lineaTemp, lineaMedia, lineaLimite, lineaHum], loc="lower center",
+           bbox_to_anchor=(0.5, 1.0), ncol=4, fontsize=7, frameon=False, labelcolor=TEXTO2)
+fig.subplots_adjust(left=0.16, right=0.84, bottom=0.17, top=0.88)   # márgenes: títulos de ejes y leyenda
 
 # Meter la gráfica en la ventana
 canvas = FigureCanvasTkAgg(fig, master=zonaGraficas)
@@ -518,6 +581,7 @@ axRadar.set_yticks([25, 50, 75, 100])
 axRadar.grid(color=C_RADAR, alpha=0.3)
 axRadar.spines["polar"].set_color(C_RADAR)
 axRadar.tick_params(colors=TEXTO2)
+axRadar.set_title("Radar (anillos en cm)", color=TEXTO2, fontsize=10)      # qué miden los anillos
 barrido, = axRadar.plot([], [], color=C_RADAR, linewidth=2)                 # línea que gira con el servo
 puntosRadar, = axRadar.plot([], [], 'o', color=C_CERCA, markersize=6)      
 
@@ -532,21 +596,23 @@ Frame(zonaGraficas, bg=BORDE, width=1).pack(side=LEFT, fill=Y, padx=10)
 # --- Órbita del satélite (vista desde el polo norte) ---
 figOrbita = Figure(figsize=(4, 3), facecolor=FONDO)
 axOrbita = figOrbita.add_subplot(111, facecolor="none")
-axOrbita.set_xlim(-8e6, 8e6)                     # la órbita tiene radio 6771 km: cabe con margen
-axOrbita.set_ylim(-8e6, 8e6)
+axOrbita.set_xlim(-8000, 8000)                   # la órbita tiene radio 6771 km: cabe con margen
+axOrbita.set_ylim(-8000, 8000)
 axOrbita.set_aspect("equal")                     # proporción 1:1 para que la órbita salga redonda
 axOrbita.set_title("Órbita (vista desde el polo norte)", color=TEXTO2, fontsize=10)
-axOrbita.set_xlabel("X (m)", color=TEXTO2)
-axOrbita.set_ylabel("Y (m)", color=TEXTO2)
+axOrbita.set_xlabel("X (km)", color=TEXTO2)
+axOrbita.set_ylabel("Y (km)", color=TEXTO2)
 axOrbita.tick_params(colors=TEXTO2)
-axOrbita.xaxis.offsetText.set_color(TEXTO2)      # el "1e6" que sale junto a los ejes
-axOrbita.yaxis.offsetText.set_color(TEXTO2)
 axOrbita.grid(color=BORDE)
 for lado in axOrbita.spines.values():            # bordes del recuadro
     lado.set_color(BORDE)
-axOrbita.add_patch(Circle((0, 0), 6371000, color="orange", fill=False))       # superficie de la Tierra
-lineaOrbita, = axOrbita.plot([], [], color=C_HUM, linewidth=1)                # trayectoria del satélite
-puntoSatelite, = axOrbita.plot([], [], 'o', color=C_ALARMA, markersize=7)     # último punto
+axOrbita.add_patch(Circle((0, 0), 6371, color="orange", fill=False, label="Tierra"))   # superficie de la Tierra
+lineaOrbita, = axOrbita.plot([], [], color=C_HUM, linewidth=1, label="Órbita")           # trayectoria del satélite
+puntoSatelite, = axOrbita.plot([], [], 'o', color=C_ALARMA, markersize=7, label="Satélite ahora")   # último punto
+# Leyenda FUERA de la gráfica, debajo del título del eje X, en una fila
+axOrbita.legend(loc="upper center", bbox_to_anchor=(0.5, -0.32), ncol=3, fontsize=7,
+                frameon=False, labelcolor=TEXTO2)
+figOrbita.subplots_adjust(top=0.88, bottom=0.33)   # sitio para el título (arriba) y la leyenda (abajo)
 
 # Meter la órbita en la ventana
 canvasOrbita = FigureCanvasTkAgg(figOrbita, master=zonaGraficas)
@@ -557,6 +623,8 @@ canvasOrbita.get_tk_widget().pack(side=LEFT, fill=BOTH, expand=True)
 Frame(window, bg=BORDE, height=1).grid(row=6, column=0, columnspan=3, sticky="ew", padx=40)
 
 # ---------- Fila 7: controles ----------
+SEP_BOTON = 10     # espacio a cada lado de un botón (px): entre dos botones quedan 20
+SEP_FILA = 16      # espacio entre una fila de controles y la de encima (px)
 # --- Temperatura / humedad (columna 0) ---
 cajaControlTH = Frame(window, bg=FONDO)
 cajaControlTH.grid(row=7, column=0, pady=20, sticky="e")
@@ -567,13 +635,13 @@ Label(cajaControlTH, text="TEMPERATURA / HUMEDAD", bg=FONDO, fg=TEXTO2,
 botonesTH = Frame(cajaControlTH, bg=FONDO)
 botonesTH.pack()
 bordePararTH = Frame(botonesTH, bg=C_PARAR, padx=2, pady=2)
-bordePararTH.pack(side=LEFT, padx=5)
+bordePararTH.pack(side=LEFT, padx=SEP_BOTON)
 botonPararTH = Label(bordePararTH, text="PARAR T/H", bg=FONDO, fg=C_PARAR, font=("Helvetica", 13, "bold"),
                      padx=15, pady=8, cursor="hand2")
 botonPararTH.pack()
 botonPararTH.bind("<Button-1>", PararTHClick)                 
 bordeReanudarTH = Frame(botonesTH, bg=C_REANUDAR, padx=2, pady=2)
-bordeReanudarTH.pack(side=LEFT, padx=5)
+bordeReanudarTH.pack(side=LEFT, padx=SEP_BOTON)
 botonReanudarTH = Label(bordeReanudarTH, text="REANUDAR T/H", bg=FONDO, fg=C_REANUDAR, font=("Helvetica", 13, "bold"),
                         padx=15, pady=8, cursor="hand2")
 botonReanudarTH.pack()
@@ -581,7 +649,7 @@ botonReanudarTH.bind("<Button-1>", ReanudarTHClick)
 
 # Fila de periodo
 periodoTH = Frame(cajaControlTH, bg=FONDO)
-periodoTH.pack(pady=(15, 0))
+periodoTH.pack(pady=(SEP_FILA, 0))
 Label(periodoTH, text="Periodo (1-60 s)", bg=FONDO, fg=TEXTO2, font=("Helvetica", 13)).pack(side=LEFT, padx=(0, 10))
 entradaTemp = Entry(periodoTH, width=6, justify=CENTER, bg=FONDO, fg="white", font=("Helvetica", 14),
                     highlightthickness=1, highlightbackground=BORDE, insertbackground="white")
@@ -590,14 +658,14 @@ entradaTemp.pack(side=LEFT)
 
 # Fila del límite de la temperatura media 
 filaLimite = Frame(cajaControlTH, bg=FONDO)
-filaLimite.pack(pady=(10, 0))
+filaLimite.pack(pady=(SEP_FILA, 0))
 Label(filaLimite, text="Límite media (°C)", bg=FONDO, fg=TEXTO2, font=("Helvetica", 13)).pack(side=LEFT, padx=(0, 10))
 entradaLimite = Entry(filaLimite, width=6, justify=CENTER, bg=FONDO, fg="white", font=("Helvetica", 14),
                       highlightthickness=1, highlightbackground=BORDE, insertbackground="white")
 entradaLimite.insert(0, "28")
 entradaLimite.pack(side=LEFT)
 bordeFijar = Frame(filaLimite, bg=C_APLICAR, padx=2, pady=2)
-bordeFijar.pack(side=LEFT, padx=(10, 0))
+bordeFijar.pack(side=LEFT, padx=(2 * SEP_BOTON, 0))
 botonFijar = Label(bordeFijar, text="FIJAR", bg=FONDO, fg=C_APLICAR, font=("Helvetica", 11, "bold"),
                    padx=10, pady=3, cursor="hand2")
 botonFijar.pack()
@@ -605,7 +673,7 @@ botonFijar.bind("<Button-1>", FijarLimiteClick)
 
 # Fila para elegir dónde se calcula la media 
 filaMedia = Frame(cajaControlTH, bg=FONDO)
-filaMedia.pack(pady=(10, 0))
+filaMedia.pack(pady=(SEP_FILA, 0))
 Label(filaMedia, text="Media en", bg=FONDO, fg=TEXTO2, font=("Helvetica", 13)).pack(side=LEFT, padx=(0, 10))
 bordeMediaTierra = Frame(filaMedia, bg=C_APLICAR, padx=2, pady=2)
 bordeMediaTierra.pack(side=LEFT)
@@ -614,7 +682,7 @@ botonMediaTierra = Label(bordeMediaTierra, text="TIERRA", font=("Helvetica", 11,
 botonMediaTierra.pack()
 botonMediaTierra.bind("<Button-1>", MediaTierraClick)
 bordeMediaSatelite = Frame(filaMedia, bg=C_APLICAR, padx=2, pady=2)
-bordeMediaSatelite.pack(side=LEFT, padx=(6, 0))
+bordeMediaSatelite.pack(side=LEFT, padx=(2 * SEP_BOTON, 0))
 botonMediaSatelite = Label(bordeMediaSatelite, text="SATÉLITE", font=("Helvetica", 11, "bold"),
                            padx=8, pady=3, cursor="hand2")
 botonMediaSatelite.pack()
@@ -639,23 +707,23 @@ botonAplicar.bind("<Button-1>", AplicarClick)
 
 # Controles de la posición
 Label(cajaCentro, text="POSICIÓN", bg=FONDO, fg=TEXTO2,
-      font=("Helvetica", 11, "bold")).pack(pady=(15, 5))
+      font=("Helvetica", 11, "bold")).pack(pady=(SEP_FILA + 8, 8))
 filaPosicion = Frame(cajaCentro, bg=FONDO)
 filaPosicion.pack()
 bordePararP = Frame(filaPosicion, bg=C_PARAR, padx=2, pady=2)
-bordePararP.pack(side=LEFT, padx=5)
+bordePararP.pack(side=LEFT, padx=SEP_BOTON)
 botonPararP = Label(bordePararP, text="PARAR", bg=FONDO, fg=C_PARAR, font=("Helvetica", 11, "bold"),
                     padx=8, pady=3, cursor="hand2")
 botonPararP.pack()
 botonPararP.bind("<Button-1>", PararPosicionClick)
 bordeReanudarP = Frame(filaPosicion, bg=C_REANUDAR, padx=2, pady=2)
-bordeReanudarP.pack(side=LEFT, padx=5)
+bordeReanudarP.pack(side=LEFT, padx=SEP_BOTON)
 botonReanudarP = Label(bordeReanudarP, text="REANUDAR", bg=FONDO, fg=C_REANUDAR, font=("Helvetica", 11, "bold"),
                        padx=8, pady=3, cursor="hand2")
 botonReanudarP.pack()
 botonReanudarP.bind("<Button-1>", ReanudarPosicionClick)
 periodoP = Frame(cajaCentro, bg=FONDO)
-periodoP.pack(pady=(8, 0))
+periodoP.pack(pady=(SEP_FILA, 0))
 Label(periodoP, text="Periodo (1-60 s)", bg=FONDO, fg=TEXTO2, font=("Helvetica", 13)).pack(side=LEFT, padx=(0, 10))
 entradaPos = Entry(periodoP, width=4, justify=CENTER, bg=FONDO, fg="white", font=("Helvetica", 14),
                    highlightthickness=1, highlightbackground=BORDE, insertbackground="white")
@@ -675,20 +743,20 @@ Label(cajaControlR, text="RADAR", bg=FONDO, fg=TEXTO2,
 botonesR = Frame(cajaControlR, bg=FONDO)
 botonesR.pack()
 bordePararR = Frame(botonesR, bg=C_PARAR, padx=2, pady=2)
-bordePararR.pack(side=LEFT, padx=5)
+bordePararR.pack(side=LEFT, padx=SEP_BOTON)
 botonPararR = Label(bordePararR, text="PARAR RADAR", bg=FONDO, fg=C_PARAR, font=("Helvetica", 13, "bold"),
                     padx=15, pady=8, cursor="hand2")
 botonPararR.pack()
 botonPararR.bind("<Button-1>", PararRadarClick)               
 bordeReanudarR = Frame(botonesR, bg=C_REANUDAR, padx=2, pady=2)
-bordeReanudarR.pack(side=LEFT, padx=5)
+bordeReanudarR.pack(side=LEFT, padx=SEP_BOTON)
 botonReanudarR = Label(bordeReanudarR, text="REANUDAR RADAR", bg=FONDO, fg=C_REANUDAR, font=("Helvetica", 13, "bold"),
                        padx=15, pady=8, cursor="hand2")
 botonReanudarR.pack()
 botonReanudarR.bind("<Button-1>", ReanudarRadarClick)         
 
 periodoR = Frame(cajaControlR, bg=FONDO)
-periodoR.pack(pady=(15, 0))
+periodoR.pack(pady=(SEP_FILA, 0))
 Label(periodoR, text="Periodo (15-200 ms/grado)", bg=FONDO, fg=TEXTO2, font=("Helvetica", 13)).pack(side=LEFT, padx=(0, 10))
 entradaDist = Entry(periodoR, width=6, justify=CENTER, bg=FONDO, fg="white", font=("Helvetica", 14),
                     highlightthickness=1, highlightbackground=BORDE, insertbackground="white")
@@ -697,20 +765,20 @@ entradaDist.pack(side=LEFT)
 
 # Fila de orientación fija / rastreo (punto 10)
 filaOrientar = Frame(cajaControlR, bg=FONDO)
-filaOrientar.pack(pady=(10, 0))
+filaOrientar.pack(pady=(SEP_FILA, 0))
 Label(filaOrientar, text="Orientar a (°)", bg=FONDO, fg=TEXTO2, font=("Helvetica", 13)).pack(side=LEFT, padx=(0, 10))
 entradaOrientacion = Entry(filaOrientar, width=5, justify=CENTER, bg=FONDO, fg="white", font=("Helvetica", 14),
                            highlightthickness=1, highlightbackground=BORDE, insertbackground="white")
 entradaOrientacion.insert(0, "90")
 entradaOrientacion.pack(side=LEFT)
 bordeOrientar = Frame(filaOrientar, bg=C_APLICAR, padx=2, pady=2)
-bordeOrientar.pack(side=LEFT, padx=(10, 0))
+bordeOrientar.pack(side=LEFT, padx=(2 * SEP_BOTON, 0))
 botonOrientar = Label(bordeOrientar, text="ORIENTAR", bg=FONDO, fg=C_APLICAR, font=("Helvetica", 11, "bold"),
                       padx=8, pady=3, cursor="hand2")
 botonOrientar.pack()
 botonOrientar.bind("<Button-1>", OrientarClick)
 bordeRastreo = Frame(filaOrientar, bg=C_REANUDAR, padx=2, pady=2)
-bordeRastreo.pack(side=LEFT, padx=(6, 0))
+bordeRastreo.pack(side=LEFT, padx=(2 * SEP_BOTON, 0))
 botonRastreo = Label(bordeRastreo, text="RASTREO", bg=FONDO, fg=C_REANUDAR, font=("Helvetica", 11, "bold"),
                      padx=8, pady=3, cursor="hand2")
 botonRastreo.pack()
