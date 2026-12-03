@@ -4,13 +4,14 @@
 //
 //  Satélite -> Tierra
 //    1:temp:hum         datos de temperatura (ºC) y humedad (%)
-//    2:angulo:dist      distancia (cm) medida en un ángulo (0-360º); 0 = sin eco
+//    2:ang:d1:d2        distancias (cm, sin decimales): sensor 1 a "ang" (0-180º) y sensor 2 a ang+180º; 0 = sin eco
 //    3:                 fallo del sensor de temperatura/humedad
 //    4:media            media de las 10 últimas temperaturas (solo si se calcula en el satélite)
 //    5:sensor           fallo del sensor de distancia 1 o 2 (no responde)
-//    6:x:y:z            posición del satélite (m)
+//    6:x:y:z            posición del satélite (km, sin decimales)
+//    7:codigo           confirmación: "he recibido bien la orden con ese código"
 //    8:                 mensaje corrupto (el checksum no coincide)
-//    9:                 latido (cada 2 s, siempre): la conexión sigue viva
+//    9:                 latido: solo si en 2 s no se ha enviado nada más (la conexión sigue viva)
 //
 //  Tierra -> Satélite
 //    1:segundos         nuevo periodo de envío de T/H (1-60 s)
@@ -70,7 +71,15 @@ long interval1 = 3000;              // periodo T/H (ms), se puede cambiar desde 
 const long interval2 = 200;         // LED encendido 0,2 s
 const long interval3 = 5000;        // espera para declarar fallo de sensor: 5 s
 const long intervalLatido = 2000;   // periodo del latido: 2 s
-long intervalRadar = 30;            // ms entre grados (se cambia con la orden 8:)
+// radar más lento para no saturar el LoRa: 1 mensaje cada 2 s, el barrido de 0 a 180º tarda 18 s
+long intervalRadar = 100;           // ms entre grados (se cambia con la orden 8:)
+const int PASO_MEDIDA = 20;         // grados entre dos medidas
+
+// ---------- Confirmación con retraso ----------
+// se confirma 300 ms después de recibir la orden: así al LoRa de tierra le da tiempo a volver a escuchar
+int ackPendiente = -1;              // código de la orden que hay que confirmar (-1 = ninguna)
+unsigned long momentoAck = 0;       // momento en que se enviará la confirmación
+const long retrasoAck = 300;        // ms de espera antes de confirmar
 
 bool esperandoTimeoutSensor = false;   // true desde el primer fallo del DHT11
 
@@ -103,7 +112,7 @@ void setup() {
    mySerial.begin(9600);
    Serial.begin(9600);
    pinMode(led1, OUTPUT);
-   mySerial.setTimeout(50);         // readStringUntil espera como mucho 50 ms
+   mySerial.setTimeout(500);        // readStringUntil espera hasta 500 ms (el LoRa entrega las órdenes largas en dos trozos)
 
    pinMode(trig1, OUTPUT);
    pinMode(echo1, INPUT);
@@ -138,7 +147,7 @@ void loop() {
       }
       else {
          esperandoTimeoutSensor = false;     // lectura buena: se olvida el fallo
-         enviarMensaje("1:" + String(t) + ":" + String(h)); // Se envían todos los datos en un solo mensaje (para poder calcular el checksum)
+         enviarMensaje("1:" + String(t) + ":" + String(h));   // T y H en un solo mensaje (un solo checksum)
          anadirCola(t);                      // la cola se rellena siempre (cuesta muy poco)
 
          if (mediaEnSatelite && cuantosCola == TAM_COLA) {
@@ -149,12 +158,12 @@ void loop() {
          digitalWrite(led1, stateLed1);
          nextMillis2 = millis() + interval2;
       }
-   
+
       nextMillis1 = millis() + interval1;
    }
 
    // ----- AVISO DE FALLO DE SENSOR ----- (si sigue fallando 5 s después del primer fallo)
-   if (enviarDatos && esperandoTimeoutSensor && millis() >= nextTimeoutSensor) {             
+   if (enviarDatos && esperandoTimeoutSensor && millis() >= nextTimeoutSensor) {
       enviarMensaje("3:");                 // código 3 = fallo sensor
       Serial.println("Error: fallo sensor");
       nextTimeoutSensor = millis() + interval3;
@@ -164,16 +173,14 @@ void loop() {
    if (enviarRadar && millis() >= nextMillisRadar) {
       if (modoFijo) {
          // orientación fija: el servo no se mueve y mide siempre en el mismo ángulo,
-         // tan a menudo como en el barrido (cada 10 pasos)
-         medirYEnviar(1, angulo, trig1, echo1);          // sensor 1
-         medirYEnviar(2, angulo + 180, trig2, echo2);    // sensor 2 (al revés)
-         nextMillisRadar = millis() + intervalRadar * 10;
+         // tan a menudo como en el barrido (cada PASO_MEDIDA grados)
+         medirRadar(angulo);                             // los dos sensores, un solo mensaje
+         nextMillisRadar = millis() + intervalRadar * PASO_MEDIDA;   // mismo ritmo que el barrido
       }
       else {
-         // rastreo: avanza 1 grado cada intervalRadar y mide cada 10 grados
-         if (angulo % 10 == 0) {                // solo mide en 0, 10, 20, ... 180
-            medirYEnviar(1, angulo, trig1, echo1);          // sensor 1
-            medirYEnviar(2, angulo + 180, trig2, echo2);    // sensor 2 (al revés)
+         // rastreo: avanza 1 grado cada intervalRadar y mide cada PASO_MEDIDA grados
+         if (angulo % PASO_MEDIDA == 0) {       // solo mide en 0, 20, 40, ... 180
+            medirRadar(angulo);                 // los dos sensores, un solo mensaje
          }
 
          angulo = angulo + paso;                // siguiente grado
@@ -191,16 +198,22 @@ void loop() {
       }
    }
 
-   // ----- LATIDO ----- (se envía siempre, aunque T/H esté parado)
+   // ----- LATIDO ----- (solo si en 2 s no ha salido ningún otro mensaje:
+   //                     enviarMensaje() retrasa nextMillisLatido cada vez que envía algo)
    if (millis() >= nextMillisLatido) {
       enviarMensaje("9:");                // código 9 = latido
-      nextMillisLatido = millis() + intervalLatido;
    }
 
    // ----- POSICIÓN DEL SATÉLITE -----
    if (enviarPosicion && millis() >= nextUpdate) {
       simulate_orbit(millis(), 0, 0);        // órbita ecuatorial (inclinación 0) sin rotación de la Tierra
       nextUpdate = millis() + intervalPosicion;
+   }
+
+   // ----- CONFIRMACIÓN: envía la confirmación pendiente cuando toca -----
+   if (ackPendiente != -1 && millis() >= momentoAck) {
+      enviarMensaje("7:" + String(ackPendiente));   // "he recibido bien la orden con este código"
+      ackPendiente = -1;
    }
 
    // ----- RECEPCIÓN DE ÓRDENES -----
@@ -233,7 +246,7 @@ void loop() {
       if (!ordenOk) {
          Serial.println("Orden corrupta");
       }
-      if (ordenOk && fin > 0) {                                   // ignora mensajes sin código
+      if (ordenOk && fin > 0) {                     // ignora mensajes sin código
          int codigo = orden.substring(0, fin).toInt();
 
          if (codigo == 1) {                            // nuevo periodo T/H (segundos)
@@ -334,6 +347,8 @@ void loop() {
                Serial.println("Periodo posicion no valido");
             }
          }
+         ackPendiente = codigo;                        // se confirmará dentro de 300 ms
+         momentoAck = millis() + retrasoAck;
       }
    }
 
@@ -344,7 +359,8 @@ void loop() {
    }
 }
 
-// --- MEDIR DISTANCIA: devuelve los cm, 0 si no hay eco o -1 si el sensor no responde ---
+// --- MEDIR DISTANCIA: dispara el sensor y mide cuánto tarda en volver el eco ---
+//     parámetros: trig y echo (pines del sensor) / devuelve: los cm, 0 si no hay eco o -1 si el sensor no responde
 float medirDistancia(int trig, int echo) {
    digitalWrite(trig, LOW);                  // pulso de 10 µs para disparar el sensor
    delayMicroseconds(2);
@@ -370,7 +386,8 @@ float medirDistancia(int trig, int echo) {
    return (micros() - subida) * 0.0343 / 2;  // ida y vuelta -> dividir entre 2
 }
 
-// --- COLA CIRCULAR: cuando está llena se sustituye la más antigua ---
+// --- COLA CIRCULAR: añade una temperatura; cuando está llena se sustituye la más antigua ---
+//     parámetros: valor (la temperatura) / devuelve: nada
 void anadirCola(float valor) {
    cola[posCola] = valor;                   // escribe en la posición actual
    posCola = posCola + 1;
@@ -383,6 +400,7 @@ void anadirCola(float valor) {
 }
 
 // --- MEDIA: de las temperaturas que hay en la cola ---
+//     parámetros: ninguno / devuelve: la media (0 si la cola está vacía)
 float calcularMedia() {
    if (cuantosCola == 0) {
       return 0;
@@ -394,30 +412,39 @@ float calcularMedia() {
    return suma / cuantosCola;
 }
 
-// --- MEDIR Y ENVIAR: si el sensor no responde 3 veces seguidas, avisa con "5:sensor" ---
-void medirYEnviar(int sensor, int ang, int trig, int echo) {
-   float d = medirDistancia(trig, echo);
+// --- MEDIR RADAR: mide con los dos sensores y lo envía todo en un solo mensaje "2:ang:d1:d2" ---
+//     parámetros: ang (ángulo del sensor 1, 0-180; el sensor 2 mira a ang + 180) / devuelve: nada
+void medirRadar(int ang) {
+   float d1 = comprobarSensor(1, medirDistancia(trig1, echo1));
+   float d2 = comprobarSensor(2, medirDistancia(trig2, echo2));
+   enviarMensaje("2:" + String(ang) + ":" + textoEntero(d1) + ":" + textoEntero(d2));
+}
+
+// --- COMPROBAR SENSOR: cuenta los fallos seguidos y avisa con "5:sensor" a partir de 3 ---
+//     parámetros: sensor (1 o 2) y d (lo que ha devuelto medirDistancia, -1 = no responde)
+//     devuelve: la distancia en cm, o 0 si el sensor no ha respondido
+float comprobarSensor(int sensor, float d) {
    if (d < 0) {                                       // el sensor no ha respondido
       fallosDist[sensor] = fallosDist[sensor] + 1;
       if (fallosDist[sensor] >= maxFallosDist) {
-         enviarMensaje("5:" + String(sensor));       // código 5 = fallo sensor distancia
+         enviarMensaje("5:" + String(sensor));        // código 5 = fallo sensor distancia
       }
-      else {
-         enviarDistancia(ang, 0);                     // fallo suelto: se envía como "sin eco"
-      }
+      return 0;                                       // en el radar se dibuja como "sin eco"
    }
-   else {
-      fallosDist[sensor] = 0;                         // responde: se reinicia la cuenta
-      enviarDistancia(ang, d);
-   }
+   fallosDist[sensor] = 0;                            // responde: se reinicia la cuenta
+   return d;
 }
 
-// --- ENVIAR DISTANCIA: manda "2:angulo:distancia" a tierra ---
-void enviarDistancia(int ang, float dist) {
-   enviarMensaje("2:" + String(ang) + ":" + String(dist));
+// --- TEXTO ENTERO: convierte un número a texto sin decimales y sin espacios (tierra descarta los espacios) ---
+//     parámetros: valor (el número) / devuelve: el texto, por ejemplo "45" o "-6751"
+String textoEntero(double valor) {
+   String texto = String(valor, 0);
+   texto.trim();                            // quita los espacios del principio y del final
+   return texto;
 }
 
-// --- CHECKSUM: cuenta los carácteres del mensaje y devuelve la suma de sus códigos ---
+// --- CHECKSUM: suma los códigos de los caracteres del mensaje, truncada a byte ---
+//     parámetros: mensaje / devuelve: el checksum (0-255)
 int calcularChecksum(String mensaje) {
    int suma = 0;
    for (int k = 0; k < mensaje.length(); k++) {    // recorre todo el mensaje y suma
@@ -427,15 +454,18 @@ int calcularChecksum(String mensaje) {
    return suma;
 }
 
-// --- ENVIAR MENSAJE: envia todo en un solo mensaje ---
+// --- ENVIAR MENSAJE: envía "mensaje|checksum" a tierra ---
+//     parámetros: mensaje (con el formato "codigo:dato:dato") / devuelve: nada
 void enviarMensaje(String mensaje) {
    int checksum = calcularChecksum (mensaje);
    mySerial.print(mensaje);
    mySerial.print("|");
    mySerial.println(checksum);
+   nextMillisLatido = millis() + intervalLatido;   // acaba de salir un mensaje: el latido no hace falta hasta dentro de 2 s
 }
 
 // --- SIMULAR ÓRBITA: calcula la posición del satélite y la envía a tierra (código del profesor) ---
+//     parámetros: millis (tiempo actual), inclination (radianes), ecef (1 = con rotación de la Tierra) / devuelve: nada
 void simulate_orbit(unsigned long millis, double inclination, int ecef) {
    double time = (millis / 1000) * TIME_COMPRESSION;        // tiempo real de la órbita
    double angle = 2 * PI * (time / real_orbital_period);    // ángulo en radianes
@@ -451,5 +481,6 @@ void simulate_orbit(unsigned long millis, double inclination, int ecef) {
       y = y_ecef;
    }
 
-   enviarMensaje("6:" + String(x) + ":" + String(y) + ":" + String(z));   // código 6 = posición
+   // código 6 = posición, en km y sin decimales: "6:6771:0:0" en vez de "6:6771000.00:0.00:0.00"
+   enviarMensaje("6:" + textoEntero(x / 1000) + ":" + textoEntero(y / 1000) + ":" + textoEntero(z / 1000));
 }
