@@ -65,7 +65,7 @@ C_MEDIA = "#ECF65C"    # Línea de la media de temperatura
 # ---------- Comunicación y datos ----------
 device = 'COM5'
 ser = serial.Serial(device, baudrate=9600, timeout=1)  # 9600 baudios, espera máx. 1 s al leer
-hilo_iniciado = False       # True cuando se ha pulsado INICIAR (y el hilo ya existe)
+hilo_iniciado = False       # True cuando se ha pulsado INICIAR
 alarma_sensor = False       # True cuando el satélite avisa de fallo (código 3)
 ultimo_mensaje = 0          # momento (en segundos) del último mensaje válido
 TIMEOUT_CONEXION = 6        # segundos sin mensajes para declarar fallo de conexión
@@ -521,8 +521,6 @@ def enviar_primera():
 # --- REVISAR CONFIRMACIONES: avanza la cola y reenvía la primera si no se ha confirmado (desde dibujar) ---
 #     sin parámetros; no devuelve nada
 def revisar_confirmaciones():
-    if not hilo_iniciado:                       # sin INICIAR nadie lee las confirmaciones: espera
-        return
     while len(confirmadas) > 0:                 # 1) confirmaciones que ha recibido el hilo
         codigo = confirmadas.pop(0)
         if len(pendientes) > 0 and pendientes[0][1] == codigo:   # confirma la que estaba saliendo
@@ -565,8 +563,6 @@ def IniciarClick(evento):           # INICIAR: arranca la recepción, T/H, la po
     if not hilo_iniciado:                              # solo la primera vez
         ser.reset_input_buffer()                       # descarta lo recibido antes de INICIAR
         ultimo_mensaje = time.time()                   # empieza a contar desde ahora
-        threadRecepcion = threading.Thread(target=recepcion, daemon=True)
-        threadRecepcion.start()
         hilo_iniciado = True
     # el radar va el último: con el radar en marcha el satélite envía mucho y le cuesta oír las órdenes
     enviar("4:")                                       # reanudar T/H
@@ -854,6 +850,15 @@ def AbrirRegistroClick(evento=None):
     barra.pack(side=RIGHT, fill=Y)
     arbol.pack(side=LEFT, fill=BOTH, expand=True)
     refrescar_registro()
+
+
+# --- PARAR AL ARRANCAR: el satélite puede seguir en marcha de la vez anterior, se le manda parar ---
+#     sin parámetros; no devuelve nada
+def parar_al_arrancar():
+    enviar("3:")                                       # parar T/H
+    enviar("6:")                                       # parar radar
+    enviar("10:")                                      # parar posición
+    registrar_evento(TIPO_COMANDO, "Arranque: parar T/H (3:), radar (6:) y posición (10:)")
 
 
 # --- CERRAR: cierra el puerto y la ventana ---
@@ -1223,5 +1228,8 @@ botonRegistro.bind("<Button-1>", AbrirRegistroClick)
 
 cargar_eventos()                                   # eventos guardados en sesiones anteriores
 window.protocol("WM_DELETE_WINDOW", cerrar)
+threadRecepcion = threading.Thread(target=recepcion, daemon=True)   # el hilo arranca ya, para leer las confirmaciones
+threadRecepcion.start()
+window.after(4000, parar_al_arrancar)              # 4 s: lo que tarda el Arduino de tierra en reiniciarse
 dibujar()
 window.mainloop()
