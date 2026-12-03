@@ -4,13 +4,14 @@
 //
 //  Satélite -> Tierra
 //    1:temp:hum         datos de temperatura (ºC) y humedad (%)
-//    2:angulo:dist      distancia (cm) medida en un ángulo (0-360º); 0 = sin eco
+//    2:ang:d1:d2        distancias (cm, sin decimales): sensor 1 a "ang" (0-180º) y sensor 2 a ang+180º; 0 = sin eco
 //    3:                 fallo del sensor de temperatura/humedad
 //    4:media            media de las 10 últimas temperaturas (solo si se calcula en el satélite)
 //    5:sensor           fallo del sensor de distancia 1 o 2 (no responde)
-//    6:x:y:z            posición del satélite (m)
+//    6:x:y:z            posición del satélite (km, sin decimales)
+//    7:codigo           confirmación: "he recibido bien la orden con ese código"
 //    8:                 mensaje corrupto (el checksum no coincide)
-//    9:                 latido (cada 2 s, siempre): la conexión sigue viva
+//    9:                 latido: solo si en 2 s no se ha enviado nada más (la conexión sigue viva)
 //
 //  Tierra -> Satélite
 //    1:segundos         nuevo periodo de envío de T/H (1-60 s)
@@ -56,11 +57,16 @@ String textoFila1 = "(^_^)";           // lo que hay ahora en la fila de abajo d
 void setup() {
    Serial.begin(9600);                 // con el PC
    mySerial.begin(9600);               // con el satélite
-   enviarMensaje("3:");             // al arrancar tierra, el satélite deja de enviar T/H
-   enviarMensaje("6:");             // y para el radar, hasta que se pulse INICIAR
-   enviarMensaje("9:");             // y vuelve al modo rastreo, por si estaba en orientación fija
+   // órdenes de una en una, con 600 ms entre ellas para que el LoRa no las mezcle
+   enviarMensaje("3:");                // al arrancar tierra, el satélite deja de enviar T/H
+   delay(600);
+   enviarMensaje("6:");                // y para el radar, hasta que se pulse INICIAR
+   delay(600);
+   enviarMensaje("9:");                // y vuelve al modo rastreo, por si estaba en orientación fija
+   delay(600);
    enviarMensaje("10:");               // y para el envío de la posición
-   enviarMensaje("5:0");            // y la media la vuelve a calcular tierra (como empieza Python)
+   delay(600);
+   enviarMensaje("5:0");               // y la media la vuelve a calcular tierra (como empieza Python)
    pinMode(led1, OUTPUT);
    Serial.setTimeout(50);              // readStringUntil espera como mucho 50 ms
    mySerial.setTimeout(50);
@@ -96,7 +102,7 @@ void loop() {
                data = cuerpo;                               // a partir de aquí, el mensaje sin el checksum
                mensajeOk = true;
             }
-         } 
+         }
          if (!mensajeOk) {
             data = "8:";
          }
@@ -148,7 +154,7 @@ void loop() {
       String orden = Serial.readStringUntil('\n');    // no espera los 50 ms si llega el '\n'
       orden.trim();
       if (orden.length() > 0) {
-         enviarMensaje(orden);                     // reenvia con checksum
+         enviarMensaje(orden);                     // reenvía con checksum
       }
    }
 
@@ -160,6 +166,7 @@ void loop() {
 }
 
 // --- MOSTRAR EN LCD: escribe en la fila de arriba los datos de T/H o el fallo del sensor ---
+//     parámetros: data (el mensaje sin checksum) / devuelve: nada
 void mostrarEnLCD(String data) {
    int sep = data.indexOf(':', 2);          // posición del segundo ':'
 
@@ -172,6 +179,7 @@ void mostrarEnLCD(String data) {
 }
 
 // --- ESCRIBIR FILA: escribe el texto y borra con espacios lo que sobraba de antes ---
+//     parámetros: fila (0 o 1) y texto / devuelve: nada
 void escribirFila(int fila, String texto) {
    lcd.setCursor(0, fila);                  // fila 0 = arriba, 1 = abajo
    lcd.print(texto);
@@ -181,6 +189,7 @@ void escribirFila(int fila, String texto) {
 }
 
 // --- FILA DEL RADAR: estado de los sensores de distancia; solo se reescribe si cambia (así no parpadea) ---
+//     parámetros: ninguno / devuelve: nada
 void actualizarFilaRadar() {
    if (mostrandoFalloConexion) {
       return;                                   // el error de conexión ocupa toda la pantalla
@@ -213,6 +222,7 @@ void actualizarFilaRadar() {
 }
 
 // --- MENSAJE VÁLIDO: solo puede tener dígitos, ':', '.', '-' o '|' ---
+//     parámetros: data (el mensaje recibido) / devuelve: true si es válido, false si no
 bool esMensajeValido(String data) {
    for (int k = 0; k < data.length(); k++) {
       char c = data.charAt(k);
@@ -224,7 +234,8 @@ bool esMensajeValido(String data) {
    return true;                              // todos los caracteres son válidos
 }
 
-// --- CHECKSUM: cuenta los carácteres del mensaje y devuelve la suma de sus códigos ---
+// --- CHECKSUM: suma los códigos de los caracteres del mensaje, truncada a byte ---
+//     parámetros: mensaje / devuelve: el checksum (0-255)
 int calcularChecksum(String mensaje) {
    int suma = 0;
    for (int k = 0; k < mensaje.length(); k++) {    // recorre todo el mensaje y suma
@@ -234,7 +245,8 @@ int calcularChecksum(String mensaje) {
    return suma;
 }
 
-// --- ENVIAR MENSAJE: envia todo en un solo mensaje---
+// --- ENVIAR MENSAJE: envía al satélite el mensaje con su checksum ("codigo:dato|checksum") ---
+//     parámetros: mensaje (sin checksum) / devuelve: nada
 void enviarMensaje(String mensaje) {
    int checksum = calcularChecksum (mensaje);
    mySerial.print(mensaje);
