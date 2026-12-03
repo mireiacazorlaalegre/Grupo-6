@@ -189,8 +189,8 @@ def recepcion():
                         for k in range(19, 36):               # 190º a 350º
                             distancias_radar[k] = 0
             elif codigo == 6:                                 # posición del satélite
-                x = float(partes[1]) / 1000               # de metros a km (números más cortos en los ejes)
-                y = float(partes[2]) / 1000
+                x = float(partes[1])                          # de metros a km (números más cortos en los ejes)
+                y = float(partes[2])
                 posiciones.append([x, y])                     # el punto entero de una vez
                 if len(posiciones) > MAX_PUNTOS_ORBITA:       # demasiados: se quita el más antiguo
                     del posiciones[0]
