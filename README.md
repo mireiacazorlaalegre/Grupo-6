@@ -14,9 +14,11 @@ Proyecto de Ciencias de la Computación
 
 El sistema simula un satélite que se comunica con una estación de tierra:
 
-- **Satélite (Arduino):** mide temperatura y humedad con un DHT11 y, desde la versión 2, vigila los objetos cercanos con un radar: dos sensores de ultrasonidos HC-SR04 montados espalda con espalda sobre un servo, de forma que entre los dos cubren 360°.
-- **Estación de tierra (Arduino + LCD 16x2):** recibe los mensajes del satélite, muestra el estado en el LCD y los reenvía al PC. También reenvía al satélite las órdenes que llegan del PC.
-- **Interfaz gráfica:** muestra los datos en gráficas, gestiona las alarmas y permite al usuario enviar órdenes al satélite.
+- **Satélite (Arduino):** mide temperatura y humedad con un DHT11 y, desde la versión 2, vigila los objetos cercanos con un radar: dos sensores de ultrasonidos HC-SR04 montados espalda con espalda sobre un servo, de forma que entre los dos cubren 360°. Desde la versión 3 también calcula y envía su posición en la órbita.
+- **Estación de tierra (Arduino + LCD 16x2):** recibe los mensajes del satélite, comprueba con el checksum que no se hayan estropeado por el camino, muestra el estado en el LCD y los reenvía al PC. También reenvía al satélite las órdenes que llegan del PC.
+- **Interfaz gráfica:** muestra los datos en gráficas (temperatura/humedad, radar y órbita), gestiona las alarmas, permite al usuario enviar órdenes al satélite y guarda un registro de eventos que se puede consultar y filtrar.
+
+Desde la versión 3, los dos Arduinos se comunican por radio con módulos **LoRa** en lugar de por cable.
 
 ## Versiones
 
@@ -24,38 +26,79 @@ El sistema simula un satélite que se comunica con una estación de tierra:
 | --- | --- | --- |
 | 1 | Envío de temperatura y humedad, LCD en tierra, gráfica en tiempo real, órdenes de parar/reanudar y alarmas (fallo de sensor y de conexión) | [Ver vídeo V1](https://drive.google.com/file/d/1DW6Z_8IgxookbccRerrv29M3-voX5HDI/view?usp=sharing) |
 | 2 | Radar de 360° con servo + 2 HC-SR04, media de las 10 últimas temperaturas (cola circular) en tierra o en el satélite, alarma de temperatura media, cambio de periodos y orientación del radar desde la interfaz | ([Ver Vídeo 2](https://drive.google.com/file/d/1q4tF_KL9SYcIomtGKmw3714wYmAoL_Bu/view?usp=sharing)) |
-| 3 | (pendiente) | — |
+| 3 | Comunicación inalámbrica con LoRa, detección de mensajes estropeados con checksum, confirmación de órdenes con reintentos, posición del satélite en una gráfica de la órbita y registro de eventos (comandos, alarmas y observaciones) guardado en fichero y consultable con filtros | (pendiente) |
 | 4 | (pendiente) | — |
+## Estructura del repositorio
 
+- **Version_3/**
+  - transmisor_def_3/transmisor_def_3.ino → Arduino del satélite
+  - RECEPTOR_DEF_3/RECEPTOR_DEF_3.ino → Arduino de tierra (LCD)
+  - Tierra_DEF_3.py → Interfaz gráfica
+  - registro_eventos.txt → fichero de eventos (lo crea la interfaz; se incluye como ejemplo)
+  - tests/
+    - test_lora_trans → prueba de envío por LoRa (manda "hola 0", "hola 1"… cada segundo)
+    - test_lora_recep → prueba de recepción por LoRa (muestra en el monitor serie lo que llega)
+
+Las carpetas Version_1 y Version_2 contienen los códigos y los tests de las versiones anteriores. Cada archivo .ino está dentro de una carpeta con su mismo nombre porque el IDE de Arduino lo exige para abrirlo.
 ## Cómo ponerlo en marcha
 
-**Librerías de Arduino:** DHT sensor library, PWMServo, LiquidCrystal y SoftwareSerial.
+**Librerías de Python:** pyserial y matplotlib (se instalan con: pip install pyserial matplotlib). El resto (tkinter, threading, datetime, os…) ya vienen con Python.
 
-**Librerías de Python:** pyserial y matplotlib (se instalan con: pip install pyserial matplotlib).
-
-1. Cargar transmisor_def_2.ino en el Arduino del satélite.
-2. Cargar RECEPTOR_DEF_2.ino en el Arduino de tierra.
-3. En Tierra_DEF_2.py, cambiar device = 'COM5' por el puerto del Arduino de tierra.
-4. Ejecutar Tierra_DEF_2.py y pulsar **INICIAR**.
-
+1. Conectar un módulo LoRa a cada Arduino (los dos configurados con la misma frecuencia).
+2. Cargar transmisor_def_3.ino en el Arduino del satélite.
+3. Cargar RECEPTOR_DEF_3.ino en el Arduino de tierra. Al arrancar, deja el satélite parado (T/H, radar y posición) y en modo rastreo.
+4. En Tierra_DEF_3.py, cambiar device = 'COM5' por el puerto del Arduino de tierra.
+5. Ejecutar Tierra_DEF_3.py y pulsar **INICIAR**.
 ### Conexiones del satélite
 
 - **DHT11:** pin 2
 - **HC-SR04 sensor 1 (0–180°):** Trig 4, Echo 5
 - **HC-SR04 sensor 2 (180–360°):** Trig 6, Echo 7
 - **Servo:** pin 9 (PWMServo solo funciona en los pines 9 y 10)
-- **Comunicación con tierra:** RX 10, TX 11
+- **Módulo LoRa:** pines 10 (RX) y 11 (TX), los mismos que usaba el cable en las versiones 1 y 2
 - **LED de envío:** pin 12
 
 ### Conexiones de la estación de tierra
 
 - **LCD 16x2 (RS, E, D4, D5, D6, D7):** pines 7, 6, 5, 4, 3, 2
-- **Comunicación con el satélite:** RX 10, TX 11
+- **Módulo LoRa:** pines 10 (RX) y 11 (TX)
 - **LED de recepción:** pin 12
 
 ## Protocolo de aplicación
 
-Cada mensaje es una línea de texto con el formato **codigo:dato:dato**.
+## Protocolo de aplicación
+
+Cada mensaje es una línea de texto con el formato **codigo:dato:dato|checksum**.
+
+El **checksum** es la suma de los códigos de todos los caracteres que hay antes del '|', truncada a un byte (el resto de dividir entre 256). Por ejemplo: **3:|109** ('3' = 51, ':' = 58). El que recibe vuelve a calcularlo y, si no coincide, descarta el mensaje.
+
+**Satélite → Tierra**
+
+- **1:temp:hum** — temperatura (°C) y humedad (%)
+- **2:ang:d1:d2** — distancias (cm, sin decimales): sensor 1 en el ángulo "ang" (0–180°) y sensor 2 en ang + 180°; 0 = sin eco
+- **3:** — fallo del sensor de temperatura/humedad
+- **4:media** — media de las 10 últimas temperaturas (solo si la calcula el satélite)
+- **5:sensor** — fallo del sensor de distancia 1 o 2
+- **6:x:y:z** — posición del satélite (km, sin decimales)
+- **7:codigo** — confirmación: "he recibido bien la orden con ese código"
+- **9:** — latido: solo se envía si en 2 s no ha salido ningún otro mensaje
+
+**Arduino de tierra → PC**
+
+- Reenvía los mensajes del satélite **sin el checksum** cuando el checksum es correcto.
+- **8:** — mensaje corrupto: ha llegado un mensaje cuyo checksum no coincide.
+
+**Tierra → Satélite**
+
+- **1:segundos** — nuevo periodo de envío de T/H (1–60 s)
+- **2:grados** — orientación fija del radar (0–350°, múltiplo de 10)
+- **3:** / **4:** — parar / reanudar el envío de T/H
+- **5:1** / **5:0** — la media la calcula el satélite (1) o tierra (0)
+- **6:** / **7:** — parar / reanudar el radar
+- **8:milisegundos** — nuevo periodo del radar (15–200 ms por grado)
+- **9:** — modo rastreo: el radar vuelve a hacer el barrido
+- **10:** / **11:** — parar / reanudar el envío de la posición
+- **12:segundos** — nuevo periodo de envío de la posición (1–60 s)
 
 **Satélite → Tierra**
 
