@@ -127,7 +127,8 @@ Las decisiones, el planteamiento y el contenido del trabajo han sido elaborado p
 ### Versión 2
 En la segunda versión de este proyecto hemos vuelto a utilizar herramientas de inteligencia artificial como apoyo complementario durante el proceso. En esta ocasión, nos han ayudado principalmente con el funcionamiento del servo, con el que habíamos tenido problemas, permitiéndonos identificar las causas y encontrar una solución. Además, nos han servido para comprender mejor determinadas partes del código, para recibir sugerencias orientadas a mejorarlo y simplificarlo, y para entender algunos conceptos técnicos relacionados con el montaje y la programación. Por último, también las hemos empleado para detectar y corregir errores durante las pruebas.
 
-
+### Versión 3
+Para esta tercera versión del proyecto, hemos recurrido a la inteligencia artificial en diferentes momentos del desarrollo, principalmente como herramienta de apoyo para superar dificultades técnicas y mejorar el resultado final. Uno de los aspectos en los que más nos ha ayudado ha sido con el LoRa, ya que inicialmente tuvimos problemas para establecer una comunicación correcta: primero no conseguíamos que detectara la información y, posteriormente, tampoco conseguia recibirla. Gracias a la IA pudimos investigar posibles causas y encontrar soluciones a los errores que iban apareciendo. También nos ha servido de ayuda para trabajar con fragmentos de código más complejos, entender mejor su funcionamiento y agilizar la resolución de problemas. Por último, la hemos utilizado para reorganizar y perfeccionar la interfaz, buscando una distribución más coherente de los elementos y una presentación más clara.
 
 
 
