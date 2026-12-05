@@ -35,7 +35,8 @@ Desde la versión 3, los dos Arduinos se comunican por radio con módulos **LoRa
   - RECEPTOR_DEF_3/RECEPTOR_DEF_3.ino → Arduino de tierra (LCD)
   - Tierra_DEF_3.py → Interfaz gráfica
   - registro_eventos.txt → fichero de eventos (lo crea la interfaz; se incluye como ejemplo)
-  - tests/
+  - TestV3/
+    - test_checksum → prueba del checksum: envía un mensaje bueno y otro estropeado
     - test_lora_trans → prueba de envío por LoRa (manda "hola 0", "hola 1"… cada segundo)
     - test_lora_recep → prueba de recepción por LoRa (muestra en el monitor serie lo que llega)
 
