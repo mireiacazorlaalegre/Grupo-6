@@ -66,12 +66,12 @@ PANEL = "#10223A"      # Fondo de la barra lateral y de los recuadros
 C_TERMINAL = "#060F1C"  # Fondo de la terminal (más oscuro que FONDO)
 
 # ---------- Comunicación y datos ----------
-device = '/dev/cu.usbmodem31401'
+device = 'COM5'
 ser = serial.Serial(device, baudrate=9600, timeout=1)  # 9600 baudios, espera máx. 1 s al leer
 hilo_iniciado = False       # True cuando se ha pulsado INICIAR
 alarma_sensor = False       # True cuando el satélite avisa de fallo (código 3)
 ultimo_mensaje = 0          # momento (en segundos) del último mensaje válido
-TIMEOUT_CONEXION = 6        # segundos sin mensajes para declarar fallo de conexión
+TIMEOUT_CONEXION = 12       # antes 6: 3 latidos de 4 s 
 ultimo_corrupto = 0         # momento del último mensaje corrupto 
 temperaturas = []
 humedades = []
@@ -107,7 +107,7 @@ reenviar_media = False  # True = dibujar() tiene que reenviar "5:1" (las órdene
 pendientes = []         # cola de órdenes: cada una es [orden, código, intentos, momento del último envío]
                         # solo la primera está "en el aire"; las demás esperan su turno
 confirmadas = []        # códigos confirmados por el satélite ("7:codigo"); los apunta el hilo de recepción
-TIEMPO_ACK = 1.5        # segundos que se espera la confirmación antes de reenviar (el satélite tarda 300 ms en confirmar)
+TIEMPO_ACK = 5          # 
 cerrando = False        # True cuando el usuario cierra la ventana
 MAX_INTENTOS = 5        # intentos antes de avisar al usuario
 
@@ -581,10 +581,11 @@ def IniciarClick(evento):           # INICIAR: arranca la recepción, T/H, la po
         ultimo_mensaje = time.time()                   # empieza a contar desde ahora
         hilo_iniciado = True
     # el radar va el último: con el radar en marcha el satélite envía mucho y le cuesta oír las órdenes
+    
     enviar("4:")                                       # reanudar T/H
-    enviar("11:")                                      # reanudar posición
     enviar("7:")                                       # reanudar radar
-    registrar_evento(TIPO_COMANDO, "INICIAR: reanudar T/H (4:), posición (11:) y radar (7:)")
+    enviar("11:")                                      # reanudar posición (la última: es la que más transmite)
+    registrar_evento(TIPO_COMANDO, "INICIAR: reanudar T/H (4:), radar (7:) y posición (11:)")
     poner_interruptor(interruptorTH, True)             # los tres interruptores pasan a ON
     poner_interruptor(interruptorRadar, True)
     poner_interruptor(interruptorPos, True)
@@ -1362,5 +1363,5 @@ threadRecepcion = threading.Thread(target=recepcion, daemon=True)   # el hilo ar
 threadRecepcion.start()
 window.after(4000, parar_al_arrancar)              # 4 s: lo que tarda el Arduino de tierra en reiniciarse
 actualizar_terminal()                              # empieza a escribir en la terminal
-# dibujar()                                       # se activa cuando estén todos los elementos visuales
+dibujar()                                       # se activa cuando estén todos los elementos visuales
 window.mainloop()
