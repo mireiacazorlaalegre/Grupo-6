@@ -66,12 +66,12 @@ PANEL = "#10223A"      # Fondo de la barra lateral y de los recuadros
 C_TERMINAL = "#060F1C"  # Fondo de la terminal (más oscuro que FONDO)
 
 # ---------- Comunicación y datos ----------
-device = 'COM5'
+device = '/dev/cu.usbmodem31401'
 ser = serial.Serial(device, baudrate=9600, timeout=1)  # 9600 baudios, espera máx. 1 s al leer
 hilo_iniciado = False       # True cuando se ha pulsado INICIAR
 alarma_sensor = False       # True cuando el satélite avisa de fallo (código 3)
 ultimo_mensaje = 0          # momento (en segundos) del último mensaje válido
-TIMEOUT_CONEXION = 12       # antes 6: 3 latidos de 4 s 
+TIMEOUT_CONEXION = 6        # segundos sin mensajes para declarar fallo de conexión
 ultimo_corrupto = 0         # momento del último mensaje corrupto 
 temperaturas = []
 humedades = []
@@ -107,7 +107,7 @@ reenviar_media = False  # True = dibujar() tiene que reenviar "5:1" (las órdene
 pendientes = []         # cola de órdenes: cada una es [orden, código, intentos, momento del último envío]
                         # solo la primera está "en el aire"; las demás esperan su turno
 confirmadas = []        # códigos confirmados por el satélite ("7:codigo"); los apunta el hilo de recepción
-TIEMPO_ACK = 5          # 
+TIEMPO_ACK = 1.5        # segundos que se espera la confirmación antes de reenviar (el satélite tarda 300 ms en confirmar)
 cerrando = False        # True cuando el usuario cierra la ventana
 MAX_INTENTOS = 5        # intentos antes de avisar al usuario
 
@@ -343,9 +343,10 @@ def recepcion():
                         for k in range(19, 36):               # 190º a 350º
                             distancias_radar[k] = 0
             elif codigo == 6:                                 # posición del satélite
-                x = float(partes[1])                      # el satélite ya la manda en km
+                x = float(partes[1])                          # el satélite ya la manda en km
                 y = float(partes[2])
-                posiciones.append([x, y])                     # el punto entero de una vez
+                z = float(partes[3])
+                posiciones.append([x, y, z])                  # el punto entero de una vez                    # el punto entero de una vez
                 if len(posiciones) > MAX_PUNTOS_ORBITA:       # demasiados: se quita el más antiguo
                     del posiciones[0]
             elif codigo == 7:                                 # confirmación de una orden
@@ -381,11 +382,14 @@ def dibujar():
     else:
         donde = " (tierra)"
     if alarma_activa:                                                        # 3 medias seguidas por encima del límite
-        estadoMedia.config(text="●  ALARMA: temperatura media alta" + donde, fg=C_ALARMA)
+        puntoMedia.config(fg=C_ALARMA)                                       # rojo
+        estadoMedia.config(text="Temp. media: ALARMA" + donde)
     elif aviso_media:                                                        # el satélite no manda la media
-        estadoMedia.config(text="●  ⚠ El satélite no envía la media (reintentando)", fg=C_ALARMA)
+        puntoMedia.config(fg=C_MEDIA)                                        # amarillo: aviso
+        estadoMedia.config(text="Temp. media: sin datos" + donde)
     elif hilo_iniciado:
-        estadoMedia.config(text="●  Temp. media: OK" + donde, fg=C_RADAR)
+        puntoMedia.config(fg=C_RADAR)                                        # verde
+        estadoMedia.config(text="Temp. media" + donde)
 
     revisar_confirmaciones()                                                 # órdenes confirmadas / reenvíos
 
@@ -411,13 +415,15 @@ def dibujar():
     if alarma_sensor:                                                   # el satélite ha mandado un 3: (fallo del DHT11)
         valorTemp.config(text="FALLO", fg=C_ALARMA)
         valorHum.config(text="FALLO", fg=C_ALARMA)
-        estadoSensor.config(text="●  Sensor T/H: FALLO", fg=C_ALARMA)
+        puntoSensor.config(fg=C_ALARMA)                                 # rojo
+        estadoSensor.config(text="Sensor T/H: FALLO")
     else:
         if n > 0:
             valorTemp.config(text=str(temperaturas[n - 1]) + " °C", fg=C_TEMP)   # último valor
             valorHum.config(text=str(humedades[n - 1]) + " %", fg=C_HUM)
         if hilo_iniciado:
-            estadoSensor.config(text="●  Sensor T/H: OK", fg=C_RADAR)
+            puntoSensor.config(fg=C_RADAR)                              # verde
+            estadoSensor.config(text="Sensor T/H")
 
     # --- Radar, línea de barrido y objeto más cercano ---
     radianes = []
@@ -435,6 +441,15 @@ def dibujar():
     puntosRadar.set_data(radianes, distancias)
     a = math.radians(angulo_actual)                   # línea que pasa por el centro: sensor 1 y sensor 2
     barrido.set_data([a, a, a + math.pi, a + math.pi], [200, 0, 0, 200])
+    # abanico de 20º alrededor de la línea, uno por sensor
+    zona1 = [[a, 0]]                                  # empieza en el centro
+    zona2 = [[a + math.pi, 0]]
+    for k in range(11):                               # arco de a-10º a a+10º, cada 2º
+        desvio = math.radians(-10 + k * 2)
+        zona1.append([a + desvio, 100])
+        zona2.append([a + math.pi + desvio, 100])
+    abanico1.set_xy(zona1)
+    abanico2.set_xy(zona2)
     canvasRadar.draw_idle()
     if mas_cerca > 0:
         valorCerca.config(text=str(round(mas_cerca)) + " cm")
@@ -449,27 +464,33 @@ def dibujar():
         elif not fallo and fallo_dist[numero]:
             registrar_evento(TIPO_ALARMA, "Sensor de distancia " + str(numero) + " recuperado")
         fallo_dist[numero] = fallo
-    if fallo1 and fallo2:                                                       # Fallan los dos
-        estadoRadar.config(text="●  FALLO SENSORES DIST. 1 Y 2", fg=C_ALARMA)
-    elif fallo1:                                                                # Falla el primero solo
-        estadoRadar.config(text="●  FALLO SENSOR DIST. 1", fg=C_ALARMA)
-    elif fallo2:                                                                # Falla el segundo solo
-        estadoRadar.config(text="●  FALLO SENSOR DIST. 2", fg=C_ALARMA)
-    elif hilo_iniciado:                                                         # No fallan
-        estadoRadar.config(text="●  Radar: OK", fg=C_RADAR)
+    if fallo1 and fallo2:                                                       # fallan los dos
+        puntoRadar.config(fg=C_ALARMA)
+        estadoRadar.config(text="Radar: FALLO 1 y 2")
+    elif fallo1:                                                                # falla el primero solo
+        puntoRadar.config(fg=C_ALARMA)
+        estadoRadar.config(text="Radar: FALLO 1")
+    elif fallo2:                                                                # falla el segundo solo
+        puntoRadar.config(fg=C_ALARMA)
+        estadoRadar.config(text="Radar: FALLO 2")
+    elif hilo_iniciado:                                                         # no fallan
+        puntoRadar.config(fg=C_RADAR)
+        estadoRadar.config(text="Radar")
 
     # --- Órbita del satélite ---
     puntos = posiciones[:]                            # copia: el hilo de recepción puede cambiar la lista
     xs = []
     ys = []
-    for punto in puntos:                              # separa las X y las Y para matplotlib
+    zs = []
+    for punto in puntos:                              # separa las X, las Y y las Z para matplotlib
         xs.append(punto[0])
         ys.append(punto[1])
-    lineaOrbita.set_data(xs, ys)                      # trayectoria reciente
+        zs.append(punto[2])
+    lineaOrbita.set_data_3d(xs, ys, zs)               # trayectoria reciente
     if len(puntos) > 0:
-        puntoSatelite.set_data([xs[-1]], [ys[-1]])    # último punto
+        puntoSatelite.set_data_3d([xs[-1]], [ys[-1]], [zs[-1]])   # último punto
     else:
-        puntoSatelite.set_data([], [])                # lista vacía (recién reanudado): sin punto
+        puntoSatelite.set_data_3d([], [], [])         # lista vacía (recién reanudado): sin punto
     canvasOrbita.draw_idle()                          # vuelve a dibujar la órbita
 
     # --- ALARMA DE CONEXIÓN Y MENSAJES CORRUPTOS ---
@@ -479,15 +500,18 @@ def dibujar():
                 fallo_conexion = True
                 registrar_evento(TIPO_ALARMA, "Fallo de conexión: no llegan mensajes del satélite desde hace más de "
                                  + str(TIMEOUT_CONEXION) + " s")
-            estado.config(text="●  FALLO DE CONEXIÓN", fg=C_ALARMA)
+            puntoConexion.config(fg=C_ALARMA)         # rojo: no llega nada
+            estado.config(text="Conexión: FALLO")
         else:
             if fallo_conexion:                        # vuelven los mensajes
                 fallo_conexion = False
                 registrar_evento(TIPO_ALARMA, "Conexión con el satélite recuperada")
             if time.time() - ultimo_corrupto < 2:     # ha llegado un mensaje corrupto hace menos de 2 s
-                estado.config(text="●  MENSAJE CORRUPTO", fg=C_ALARMA)
+                puntoConexion.config(fg=C_MEDIA)      # amarillo: llega, pero estropeado
+                estado.config(text="Conexión: mensaje corrupto")
             else:
-                estado.config(text="●  Recibiendo datos", fg=C_RADAR)
+                puntoConexion.config(fg=C_RADAR)      # verde: todo bien
+                estado.config(text="Conexión")
 
     if eventos_nuevos and ventanaRegistro is not None:   # hay eventos nuevos y el registro está abierto: se actualiza
         refrescar_registro()
@@ -581,11 +605,10 @@ def IniciarClick(evento):           # INICIAR: arranca la recepción, T/H, la po
         ultimo_mensaje = time.time()                   # empieza a contar desde ahora
         hilo_iniciado = True
     # el radar va el último: con el radar en marcha el satélite envía mucho y le cuesta oír las órdenes
-    
     enviar("4:")                                       # reanudar T/H
+    enviar("11:")                                      # reanudar posición
     enviar("7:")                                       # reanudar radar
-    enviar("11:")                                      # reanudar posición (la última: es la que más transmite)
-    registrar_evento(TIPO_COMANDO, "INICIAR: reanudar T/H (4:), radar (7:) y posición (11:)")
+    registrar_evento(TIPO_COMANDO, "INICIAR: reanudar T/H (4:), posición (11:) y radar (7:)")
     poner_interruptor(interruptorTH, True)             # los tres interruptores pasan a ON
     poner_interruptor(interruptorRadar, True)
     poner_interruptor(interruptorPos, True)
@@ -1363,5 +1386,5 @@ threadRecepcion = threading.Thread(target=recepcion, daemon=True)   # el hilo ar
 threadRecepcion.start()
 window.after(4000, parar_al_arrancar)              # 4 s: lo que tarda el Arduino de tierra en reiniciarse
 actualizar_terminal()                              # empieza a escribir en la terminal
-dibujar()                                       # se activa cuando estén todos los elementos visuales
+dibujar()                                       
 window.mainloop()
