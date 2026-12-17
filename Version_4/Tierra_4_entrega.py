@@ -10,10 +10,18 @@
 #    6:x:y:z        posición del satélite (km, sin decimales)
 #    7:codigo       confirmación: "he recibido bien la orden con ese código"
 #    8:             mensaje corrupto (el checksum no coincide)
-#    9:             latido: solo si en 2 s no se ha enviado nada más (la conexión sigue viva)
+#    9:             "cambio": el satélite lo envía al final de cada trama (también sirve de latido)
+#
+#  NUEVO (NFC) Arduino de tierra -> PC (lo genera el lector NFC de tierra, no el satélite)
+#    10:1:uid       se ha pasado una tarjeta: se desbloquean INICIAR y el resto de controles
+#    10:2           el lector NFC no responde
 #
 #  Cada orden se envía una vez y se guarda en "pendientes" hasta que llega su "7:codigo".
-#  Si no llega en 1 s se reenvía (máximo 5 intentos); después se avisa al usuario.
+#  Si no llega en TIEMPO_ACK s se reenvía (máximo MAX_INTENTOS intentos); después se avisa al usuario.
+#
+#  NUEVO (V4 paso 5) PROTOCOLO POR TURNOS: el Arduino de tierra guarda las órdenes en una cola y solo las
+#  envía al satélite en su turno (justo después de cada "cambio"). Python no cambia su forma de enviar;
+#  solo espera más la confirmación, porque ahora llega en la trama siguiente del satélite.
 #
 #  Tierra -> Satélite
 #    1:segundos     nuevo periodo de envío de T/H (1-60 s)
@@ -28,6 +36,7 @@
 #    10:            parar envío de la posición
 #    11:            reanudar envío de la posición
 #    12:segundos    nuevo periodo de envío de la posición (1-60 s)
+#    13:            NUEVO (V4 paso 5): "nada, te toca" (lo envía el Arduino de tierra, no Python)
 #
 #  Registro de eventos (fichero registro_eventos.txt, una línea por evento)
 #    formato de cada línea:   AAAA-MM-DD HH:MM:SS;Tipo;Descripción
@@ -66,12 +75,12 @@ PANEL = "#10223A"      # Fondo de la barra lateral y de los recuadros
 C_TERMINAL = "#060F1C"  # Fondo de la terminal (más oscuro que FONDO)
 
 # ---------- Comunicación y datos ----------
-device = '/dev/cu.usbmodem31401'
+device = 'COM5'
 ser = serial.Serial(device, baudrate=9600, timeout=1)  # 9600 baudios, espera máx. 1 s al leer
 hilo_iniciado = False       # True cuando se ha pulsado INICIAR
 alarma_sensor = False       # True cuando el satélite avisa de fallo (código 3)
 ultimo_mensaje = 0          # momento (en segundos) del último mensaje válido
-TIMEOUT_CONEXION = 6        # segundos sin mensajes para declarar fallo de conexión
+TIMEOUT_CONEXION = 12       # segundos sin mensajes para declarar fallo de conexión
 ultimo_corrupto = 0         # momento del último mensaje corrupto 
 temperaturas = []
 humedades = []
@@ -84,6 +93,12 @@ TIEMPO_FALLO_DIST = 2         # si en 2 s no llega otro "5:n", el sensor vuelve 
 posiciones = []               # puntos de la órbita: cada elemento es [x, y] (km)
 MAX_PUNTOS_ORBITA = 70        # solo se guardan los últimos 70 (algo más de una vuelta a 1 s)
 periodo_posicion = 1          # último periodo de posición enviado al satélite (s)
+
+NFC_ESPERANDO = 0
+NFC_OK = 1
+NFC_FALLO = 3
+estado_nfc = NFC_ESPERANDO
+nfc_cambiado = False
 
 # --- Cola circular con las 10 últimas temperaturas ---
 TAM_COLA = 10           # cuántas temperaturas entran en la media
@@ -107,7 +122,7 @@ reenviar_media = False  # True = dibujar() tiene que reenviar "5:1" (las órdene
 pendientes = []         # cola de órdenes: cada una es [orden, código, intentos, momento del último envío]
                         # solo la primera está "en el aire"; las demás esperan su turno
 confirmadas = []        # códigos confirmados por el satélite ("7:codigo"); los apunta el hilo de recepción
-TIEMPO_ACK = 1.5        # segundos que se espera la confirmación antes de reenviar (el satélite tarda 300 ms en confirmar)
+TIEMPO_ACK = 5          # segundos que se espera la confirmación antes de reenviar
 cerrando = False        # True cuando el usuario cierra la ventana
 MAX_INTENTOS = 5        # intentos antes de avisar al usuario
 
@@ -277,6 +292,7 @@ def comprobar_alarma(media):
 def recepcion():
     global i, alarma_sensor, ultimo_mensaje, angulo_actual, ultimo_corrupto
     global sin_media, aviso_media, reenviar_media
+    global estado_nfc, nfc_cambiado
     while not cerrando:                               # al cerrar la ventana, el hilo termina
         try:
             linea = ser.readline().decode('utf-8').rstrip()   # espera como mucho 1 s
@@ -286,8 +302,18 @@ def recepcion():
             escribir_terminal("← " + linea, "entra")           # mensaje del satélite
             partes = linea.split(':')                         
             codigo = int(partes[0])                           # el primer trozo es el código
-            ultimo_mensaje = time.time()                      # mensaje válido: la conexión funciona
-            if codigo == 1:                                   # datos T/H
+            if codigo != 10:
+                ultimo_mensaje = time.time()                  # mensaje válido: la conexión funciona
+            if codigo == 10:
+                resultado = int(partes[1])
+                if resultado == 1:
+                    estado_nfc = NFC_OK
+                    registrar_evento(TIPO_COMANDO, "Acceso NFC concedido (tarjeta " + partes[2] + ")")
+                elif resultado == 2:
+                    estado_nfc = NFC_FALLO
+                    registrar_evento(TIPO_ALARMA, "El lector NFC no responde: no se puede iniciar el sistema")
+                nfc_cambiado = True
+            elif codigo == 1:                                   # datos T/H
                 temperatura = float(partes[1])
                 humedad = float(partes[2])
                 eje_x.append(i)
@@ -596,19 +622,49 @@ def leerEntero(casilla, nombre, minimo, maximo):
     return valor
 
 
+def hay_acceso():
+    if estado_nfc == NFC_OK:
+        return True
+    if estado_nfc == NFC_FALLO:
+        mensaje.config(text="⚠ El lector NFC no responde: revisa sus cables y reinicia", fg=C_ALARMA)
+    else:
+        mensaje.config(text="🔒 Pasa una tarjeta por el lector NFC", fg=C_ALARMA)
+    return False
+
+
+def vigilar_nfc():
+    global nfc_cambiado
+    if nfc_cambiado:
+        nfc_cambiado = False
+        if estado_nfc == NFC_OK:
+            botonIniciar.config(text="▶  INICIAR", bg=C_RADAR)
+            estadoBloqueo.config(text="ACCESO CONCEDIDO", fg=C_RADAR)
+            textoBloqueo.config(text="Abriendo el panel de control...", fg="white")
+            window.after(1500, bloqueo.destroy)
+            mensaje.config(text="Acceso concedido: ya puedes pulsar INICIAR", fg=C_RADAR)
+        elif estado_nfc == NFC_FALLO:
+            botonIniciar.config(text="⚠  LECTOR NFC", bg=C_ALARMA)
+            textoBloqueo.config(text="El lector NFC no responde: revisa sus cables y reinicia", fg=C_ALARMA)
+            mensaje.config(text="⚠ El lector NFC no responde: revisa sus cables y reinicia", fg=C_ALARMA)
+    window.after(300, vigilar_nfc)
+
+
 # ---------- Funciones de los botones ----------
 # todas reciben evento (el clic, no se usa) y no devuelven nada
 def IniciarClick(evento):           # INICIAR: arranca la recepción, T/H, la posición y el radar
     global hilo_iniciado, ultimo_mensaje
+    if not hay_acceso():
+        return
     if not hilo_iniciado:                              # solo la primera vez
         ser.reset_input_buffer()                       # descarta lo recibido antes de INICIAR
         ultimo_mensaje = time.time()                   # empieza a contar desde ahora
         hilo_iniciado = True
     # el radar va el último: con el radar en marcha el satélite envía mucho y le cuesta oír las órdenes
+    posiciones.clear()
     enviar("4:")                                       # reanudar T/H
-    enviar("11:")                                      # reanudar posición
     enviar("7:")                                       # reanudar radar
-    registrar_evento(TIPO_COMANDO, "INICIAR: reanudar T/H (4:), posición (11:) y radar (7:)")
+    enviar("11:")                                      # reanudar posición
+    registrar_evento(TIPO_COMANDO, "INICIAR: reanudar T/H (4:), radar (7:) y posición (11:)")
     poner_interruptor(interruptorTH, True)             # los tres interruptores pasan a ON
     poner_interruptor(interruptorRadar, True)
     poner_interruptor(interruptorPos, True)
@@ -636,6 +692,8 @@ def ReanudarRadarClick(evento):
 
 def AplicarClick(evento):                               # comprueba los tres periodos y, si están bien, los envía
     global periodo_posicion
+    if not hay_acceso():
+        return
     periodo_th = leerEntero(entradaTemp, "Periodo T/H", 1, 60)
     if periodo_th is None:                              # el aviso ya está en mensaje
         return
@@ -658,6 +716,8 @@ def AplicarClick(evento):                               # comprueba los tres per
                    + str(periodo_radar) + " ms/grado, posición " + str(periodo_pos) + " s", fg="white")
 
 def OrientarClick(evento):                              # orientación fija del radar
+    if not hay_acceso():
+        return
     valor = leerEntero(entradaOrientacion, "Orientación", 0, 350)
     if valor is None:                                   # el aviso ya está en mensaje
         return
@@ -669,6 +729,8 @@ def OrientarClick(evento):                              # orientación fija del 
     mensaje.config(text="Radar fijo hacia " + str(valor) + "°", fg="white")
 
 def RastreoClick(evento):                                # modo rastreo 
+    if not hay_acceso():
+        return
     enviar("9:")
     registrar_evento(TIPO_COMANDO, "Radar en modo rastreo: barrido continuo (9:)")
     mensaje.config(text="Radar en modo rastreo (barrido)", fg="white")
@@ -695,6 +757,8 @@ def marcarModoMedia():
 
 def MediaTierraClick(evento):        # la media la calcula tierra
     global media_en_satelite, sin_media, aviso_media
+    if not hay_acceso():
+        return
     media_en_satelite = False
     sin_media = 0                                       # ya no se espera ningún "4:"
     aviso_media = False
@@ -705,6 +769,8 @@ def MediaTierraClick(evento):        # la media la calcula tierra
 
 def MediaSateliteClick(evento):     # la media la calcula el satélite
     global media_en_satelite, sin_media, aviso_media
+    if not hay_acceso():
+        return
     media_en_satelite = True
     sin_media = 0                                       # empieza a vigilar desde cero
     aviso_media = False
@@ -1004,6 +1070,8 @@ def dibujar_interruptor(lienzo):
 # --- PULSAR INTERRUPTOR: al hacer clic cambia de lado y manda la orden que toca ---
 #     parámetros: evento (el clic: evento.widget es el interruptor pulsado); no devuelve nada
 def PulsarInterruptor(evento):
+    if not hay_acceso():
+        return
     lienzo = evento.widget
     lienzo.encendido = not lienzo.encendido      # cambia de lado
     dibujar_interruptor(lienzo)
@@ -1128,7 +1196,7 @@ marcarModoMedia()                                # resalta TIERRA
 bordeAplicar = crear_boton(lateral, "APLICAR PERIODOS", C_APLICAR, AplicarClick)
 bordeAplicar.pack(fill=X, padx=20, pady=(15, 0))
 bordeAplicar.boton.config(bg=C_APLICAR, fg=FONDO)     # relleno amarillo y texto oscuro
-botonIniciar = Label(lateral, text="▶  INICIAR", bg=C_RADAR, fg=FONDO, font=("Helvetica", 18, "bold"),
+botonIniciar = Label(lateral, text="PASA TARJETA", bg=BORDE, fg=FONDO, font=("Helvetica", 18, "bold"),
                      pady=10, cursor="hand2")
 botonIniciar.pack(fill=X, padx=20, pady=(10, 0))
 botonIniciar.bind("<Button-1>", IniciarClick)
@@ -1348,11 +1416,7 @@ else:
 circX = []
 circY = []
 circZ = []
-for grado in range(0, 361, 5):
-    a = math.radians(grado)
-    circX.append(6771 * math.cos(a))
-    circY.append(6771 * math.sin(a))
-    inclinacion = math.radians(41.3)                  # misma inclinación que el satélite (latitud de Castelldefels)
+inclinacion = math.radians(41.3)                  # misma inclinación que el satélite (latitud de Castelldefels)
 for grado in range(0, 361, 5):
     a = math.radians(grado)
     circX.append(6771 * math.cos(a))
@@ -1386,11 +1450,31 @@ def actualizar_terminal():
         terminal.config(state=DISABLED)
     window.after(300, actualizar_terminal)
 
+bloqueo = Frame(window, bg=FONDO)
+bloqueo.place(x=0, y=0, relwidth=1, relheight=1)
+poner_estrellas(bloqueo, FONDO, 300)
+Label(bloqueo, text="SISTEMA SATELITAL  ·  CIENCIAS DE LA COMPUTACIÓN  ·  EETAC", bg=FONDO, fg=TEXTO2,
+      font=("Helvetica", 14)).place(relx=0.5, rely=0.22, anchor="center")
+Label(bloqueo, text="PANEL DE CONTROL", bg=FONDO, fg="white",
+      font=("Helvetica", 56, "bold")).place(relx=0.5, rely=0.31, anchor="center")
+Label(bloqueo, text="ESTACIÓN DE TIERRA", bg=FONDO, fg=C_REANUDAR,
+      font=("Helvetica", 26, "bold")).place(relx=0.5, rely=0.40, anchor="center")
+Frame(bloqueo, bg=BORDE, height=2, width=500).place(relx=0.5, rely=0.47, anchor="center")
+estadoBloqueo = Label(bloqueo, text="ACCESO RESTRINGIDO", bg=FONDO, fg=C_ALARMA,
+                      font=("Helvetica", 40, "bold"))
+estadoBloqueo.place(relx=0.5, rely=0.56, anchor="center")
+textoBloqueo = Label(bloqueo, text="Pasa tu tarjeta por el lector NFC", bg=FONDO, fg="white",
+                     font=("Helvetica", 20))
+textoBloqueo.place(relx=0.5, rely=0.64, anchor="center")
+Label(bloqueo, text="GRUPO 6  ·  Ane Badiola  ·  Jan Sancho  ·  Mireia Cazorla", bg=FONDO, fg=TEXTO2,
+      font=("Helvetica", 14, "bold")).place(relx=0.5, rely=0.92, anchor="center")
+
 cargar_eventos()                                   # eventos guardados en sesiones anteriores
 window.protocol("WM_DELETE_WINDOW", cerrar)
 threadRecepcion = threading.Thread(target=recepcion, daemon=True)   # el hilo arranca ya, para leer las confirmaciones
 threadRecepcion.start()
 window.after(4000, parar_al_arrancar)              # 4 s: lo que tarda el Arduino de tierra en reiniciarse
 actualizar_terminal()                              # empieza a escribir en la terminal
+vigilar_nfc()
 dibujar()                                       
 window.mainloop()

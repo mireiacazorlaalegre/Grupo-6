@@ -3,21 +3,21 @@
 //  checksum: suma de los caracteres que hay antes del '|', truncada a un byte (0-255)
 //
 //  Satélite -> Tierra
-//    1 (BINARIO, 6 bytes): [cabecera][t alto][t bajo][h alto][h bajo][checksum]   cabecera = 136   // NUEVO (V4 paso 3)
+//    1 (BINARIO, 6 bytes): [cabecera][t alto][t bajo][h alto][h bajo][checksum]   cabecera = 136
 //      t y h en DÉCIMAS (28.1 ºC -> 281) como enteros de 16 bits. Tierra lo reenvía al PC como "1:temp:hum"
-//    2 (BINARIO, 5 bytes): [cabecera][ang/10][d1][d2][checksum]   cabecera = [1][código 4 bits][000] = 144   // NUEVO (V4 paso 1)
+//    2 (BINARIO, 5 bytes): [cabecera][ang/10][d1][d2][checksum]   cabecera = [1][código 4 bits][000] = 144
 //      d1 = sensor 1 a "ang" (0-180º), d2 = sensor 2 a ang+180º, en cm (0-255); 0 = sin eco
 //      checksum = (cabecera + ang/10 + d1 + d2) % 256. Tierra lo reenvía al PC como texto "2:ang:d1:d2"
 //    3:                 fallo del sensor de temperatura/humedad
 //    4:media            media de las 10 últimas temperaturas (solo si se calcula en el satélite)
 //    5:sensor           fallo del sensor de distancia 1 o 2 (no responde)
-//    6 (BINARIO, 8 bytes): [cabecera][x alto][x bajo][y alto][y bajo][z alto][z bajo][checksum]   // NUEVO (V4 paso 2)
+//    6 (BINARIO, 8 bytes): [cabecera][x alto][x bajo][y alto][y bajo][z alto][z bajo][checksum]
 //      cabecera = [1][código 4 bits][000] = 176; x, y, z en km como enteros de 16 bits con signo (-32768 a 32767)
 //      checksum = suma de los 7 bytes anteriores % 256. Tierra lo reenvía al PC como texto "6:x:y:z"
-//    7 (BINARIO, 3 bytes): [cabecera][codigo][checksum]   cabecera = 184   // NUEVO (V4 paso 3)
+//    7 (BINARIO, 3 bytes): [cabecera][codigo][checksum]   cabecera = 184
 //      confirmación: "he recibido bien la orden con ese código". Tierra lo reenvía al PC como "7:codigo"
 //    8:                 mensaje corrupto (el checksum no coincide)
-//    9 (BINARIO, 2 bytes): [cabecera][checksum]   cabecera = 200   // NUEVO (V4 paso 3)
+//    9 (BINARIO, 2 bytes): [cabecera][checksum]   cabecera = 200
 //      "CAMBIO": va SIEMPRE al final de cada trama del satélite y significa "he terminado, te toca"
 //      (V4 paso 5). Tierra lo reenvía al PC como "9:" (sigue sirviendo de latido)
 //    Todos los binarios: checksum = suma de los bytes anteriores % 256
@@ -35,27 +35,34 @@
 //    10:                parar envío de la posición
 //    11:                reanudar envío de la posición
 //    12:segundos        nuevo periodo de envío de la posición (1-60 s)
-//    13:                NUEVO (V4 paso 5): "nada, te toca" (tierra no tiene órdenes en su turno)
+//    13:                "nada, te toca" (tierra no tiene órdenes en su turno)
 //
-//  NUEVO (V4 paso 5) PROTOCOLO POR TURNOS: tierra SOLO transmite justo después de recibir un "cambio"
+//  Arduino de tierra -> PC (no viene del satélite: lo genera el lector NFC de tierra)
+//    10:1:uid           se ha pasado una tarjeta: ya se puede usar el satélite
+//    10:2               el lector NFC no responde (cables o interruptores SET0/SET1 mal)
+//  Mientras no se pase una tarjeta, tierra no deja pasar al satélite ninguna orden del PC.
+//
+//  PROTOCOLO POR TURNOS: tierra SOLO transmite justo después de recibir un "cambio"
 //  del satélite, y una sola vez: la primera orden de la cola o, si no hay, "13:". Las órdenes que llegan
 //  del PC (y las de arranque) se guardan en una cola hasta que sea el turno de tierra.
 // =====================================================================
 
 #include <SoftwareSerial.h>                // comunicación con el satélite
 #include <LiquidCrystal.h>                 // pantalla LCD
+#include <Wire.h>                          // Bus I2C (pines A4 = SDA y A5 = SCL)
+#include <Adafruit_PN532.h>                // Lector PN532
 
 LiquidCrystal lcd(7, 6, 5, 4, 3, 2);   // RS, E, D4, D5, D6, D7
 SoftwareSerial mySerial(10, 11);       // RX, TX
 
-const int CODIGO_RADAR = 2;            // NUEVO (V4 paso 1): código del radar en la cabecera binaria
-const int CODIGO_POSICION = 6;         // NUEVO (V4 paso 2): código de la posición en la cabecera binaria
-const int CODIGO_TH = 1;               // NUEVO (V4 paso 3): código de la T/H en la cabecera binaria
-const int CODIGO_ACK = 7;              // NUEVO (V4 paso 3): código de la confirmación
-const int CODIGO_LATIDO = 9;           // NUEVO (V4 paso 3): código del latido
-const long MAX_KM = 7000;              // NUEVO (V4 paso 2): ninguna coordenada puede pasar de ±7000 km (la órbita es de 6771)
+const int CODIGO_RADAR = 2;            // Código del radar en la cabecera binaria
+const int CODIGO_POSICION = 6;         // Código de la posición en la cabecera binaria
+const int CODIGO_TH = 1;               // Código de la T/H en la cabecera binaria
+const int CODIGO_ACK = 7;              // Código de la confirmación
+const int CODIGO_LATIDO = 9;           // Código del latido
+const long MAX_KM = 7000;              // Ninguna coordenada puede pasar de ±7000 km (la órbita es de 6771)
 
-// ---------- NUEVO (V4 paso 5) PROTOCOLO POR TURNOS ----------
+// ---------- PROTOCOLO POR TURNOS ----------
 // PROBLEMA: tierra enviaba las órdenes en cuanto llegaban del PC, aunque el satélite estuviera transmitiendo;
 // como el LoRa no oye mientras transmite, la mayoría de órdenes se perdían.
 // SOLUCIÓN: las órdenes esperan en una cola y solo se envían en el turno de tierra (tras un "cambio").
@@ -66,6 +73,19 @@ bool turnoTierra = false;              // true = el satélite ha dicho "cambio" 
 unsigned long momentoRespuesta = 0;    // momento en que tierra contestará
 const long ESPERA_CAMBIO = 300;        // ms de espera tras el "cambio", para que el LoRa del satélite vuelva a escuchar
 
+// ---------- CONTROL DE ACCESO ----------
+// PROBLEMA: cualquiera que abra la interfaz puede dar órdenes al satélite.
+// SOLUCIÓN: hasta que no se pasa una tarjeta por el lector, tierra no deja pasar órdenes.
+const int PIN_NFC_IRQ = 8;             // el PN532 avisa por aquí cuando tiene una respuesta
+const int PIN_NFC_RST = 9;             // para reiniciar el PN532
+Adafruit_PN532 nfc(PIN_NFC_IRQ, PIN_NFC_RST);   // lector por I2C
+
+bool autorizado = false;               // true = ya se ha pasado una tarjeta
+bool nfcFunciona = false;              // false = el lector no ha respondido al arrancar
+unsigned long proximaLecturaNFC = 0;   // momento de la siguiente lectura
+const long PERIODO_NFC = 500;          // se mira si hay tarjeta cada 0,5 s
+const int TIEMPO_LECTURA = 50;         // ms que se espera a una tarjeta en cada lectura (así no se pierden mensajes del LoRa)
+
 // ---------- LED ----------
 const int led1 = 12;                   // parpadea al recibir T/H o fallo de sensor
 bool stateLed1 = LOW;
@@ -74,7 +94,7 @@ unsigned long nextMillis2;             // momento de apagar el LED
 
 // ---------- Fallo de conexión ---------- (gracias al latido siempre llega algo)
 unsigned long ultimoMensaje = 0;       // momento del último mensaje válido
-const long timeoutConexion = 12000;    // NUEVO (V4 paso 4): 12 s sin mensajes = 3 latidos perdidos (el latido ahora es cada 4 s; antes 6 s)
+const long timeoutConexion = 12000;    // 12 s sin mensajes = 3 latidos perdidos (el latido ahora es cada 4 s; antes 6 s)
 bool mostrandoFalloConexion = false;   // true = el LCD ya muestra el error
 
 // ---------- Fallo de los sensores de distancia ----------
@@ -89,7 +109,7 @@ String textoFila1 = "(^_^)";           // lo que hay ahora en la fila de abajo d
 void setup() {
    Serial.begin(9600);                 // con el PC
    mySerial.begin(9600);               // con el satélite
-   // NUEVO (V4 paso 5): las órdenes de arranque ya no se envían con delay(600) entre ellas:
+   // Las órdenes de arranque ya no se envían con delay(600) entre ellas:
    // se ponen en la cola y salen una por turno, sin pisarse con el satélite
    ponerEnCola("3:");               // al arrancar tierra, el satélite deja de enviar T/H
    ponerEnCola("6:");               // y para el radar, hasta que se pulse INICIAR
@@ -102,23 +122,35 @@ void setup() {
 
    delay(500);                         // espera a que el LCD tenga la alimentación estable
    lcd.begin(16, 2);                   // LCD de 16 columnas y 2 filas
-   lcd.print("Pulse INICIAR:");
+   lcd.print("Pase tarjeta NFC");      // Antes "Pulse INICIAR:"
    lcd.setCursor(0, 1);                // segunda fila
    lcd.print("(^_^)");                 // solo caracteres que el LCD sabe mostrar
+
+   // Arrancar el lector y comprobar que responde
+   nfc.begin();
+   if (nfc.getFirmwareVersion() == 0) {   // 0 = no contesta
+      nfcFunciona = false;
+      escribirFila(0, "Fallo lector NFC");
+      Serial.println("10:2");             // avisa a Python
+   }
+   else {
+      nfcFunciona = true;
+      nfc.SAMConfig();                    // modo normal: leer tarjetas
+   }
    ultimoMensaje = millis();           // empieza a contar desde ahora
 }
 
 void loop() {
    // ----- RECEPCIÓN DE MENSAJES DEL SATÉLITE -----
    if (mySerial.available()) {
-      // NUEVO (V4 paso 1): PROBLEMA: ahora llegan mensajes de texto y binarios por el mismo LoRa.
+      // PROBLEMA: ahora llegan mensajes de texto y binarios por el mismo LoRa.
       // SOLUCIÓN: se lee primero un solo byte; si es >= 128 es una cabecera binaria
       int primero = mySerial.read();
       if (primero >= 128) {
          procesarMensaje(recibirCompacto(primero));       // lo convierte a texto ("2:ang:d1:d2") o "8:"
       }
       else {                                              // mensaje de texto, igual que en la V3
-         String data = String((char) primero) + mySerial.readStringUntil('\n');   // NUEVO: el primer carácter ya se había leído
+         String data = String((char) primero) + mySerial.readStringUntil('\n');   // El primer carácter ya se había leído
          data.trim();                                     // quita '\r' y '\n'
 
          if (data.length() > 0 && esMensajeValido(data)) {   // descarta mensajes estropeados
@@ -142,7 +174,7 @@ void loop() {
             if (!mensajeOk) {
                data = "8:";
             }
-            procesarMensaje(data);                        // NUEVO (V4 paso 1): lo común, ahora en una función
+            procesarMensaje(data);                        // Lo común, ahora en una función
          }
       }
    }
@@ -163,12 +195,18 @@ void loop() {
    if (Serial.available()) {
       String orden = Serial.readStringUntil('\n');    // no espera los 50 ms si llega el '\n'
       orden.trim();
-      if (orden.length() > 0) {
-         ponerEnCola(orden);                       // NUEVO (V4 paso 5): antes enviarMensaje(orden); ahora espera su turno
+      // Sin tarjeta, las órdenes del PC se descartan
+      if (orden.length() > 0 && autorizado) {
+         ponerEnCola(orden);                       // Antes enviarMensaje(orden); ahora espera su turno
       }
    }
 
-   // ----- NUEVO (V4 paso 5) TURNO DE TIERRA: contesta UNA vez al "cambio" del satélite -----
+   // ----- LECTURA DE TARJETAS: solo mientras no se ha autorizado a nadie -----
+   if (!autorizado && nfcFunciona && millis() >= proximaLecturaNFC) {
+      leerTarjeta();
+   }
+
+   // ----- TURNO DE TIERRA: contesta UNA vez al "cambio" del satélite -----
    if (turnoTierra && millis() >= momentoRespuesta) {
       if (numOrdenes > 0) {
          enviarMensaje(colaOrdenes[0]);            // la primera orden de la cola
@@ -262,14 +300,14 @@ int calcularChecksum(String mensaje) {
    return suma;
 }
 
-// --- NUEVO (V4 paso 1) PROCESAR MENSAJE: reenvía al PC y actualiza conexión, radar y LCD ---
+// --- PROCESAR MENSAJE: reenvía al PC y actualiza conexión, radar y LCD ---
 // (es el código que antes estaba dentro del loop; ahora lo usan los mensajes de texto y los binarios)
 // parámetro: data = mensaje ya sin checksum, por ejemplo "1:24.50:50.00" o "8:". No devuelve nada
 void procesarMensaje(String data) {
    Serial.println(data);                        // reenvía TODO al PC (Python)
    ultimoMensaje = millis();                    // la conexión funciona
 
-   if (data == "9:") {                          // NUEVO (V4 paso 5): "cambio" del satélite -> turno de tierra
+   if (data == "9:") {                          // "cambio" del satélite -> turno de tierra
       turnoTierra = true;
       momentoRespuesta = millis() + ESPERA_CAMBIO;
    }
@@ -300,7 +338,7 @@ void procesarMensaje(String data) {
    }
 }
 
-// --- NUEVO (V4 paso 1) RECIBIR COMPACTO: según el código de la cabecera, lee los bytes que faltan ---
+// --- RECIBIR COMPACTO: según el código de la cabecera, lee los bytes que faltan ---
 // parámetro: cabecera = primer byte, ya leído (>= 128)
 // devuelve: el mensaje en texto (el que entiende Python) o "8:" si está estropeado o no se conoce
 String recibirCompacto(int cabecera) {
@@ -318,7 +356,7 @@ String recibirCompacto(int cabecera) {
       }
       return "2:" + String(resto[0] * 10) + ":" + String(resto[1]) + ":" + String(resto[2]);
    }
-   if (codigo == CODIGO_POSICION) {                    // NUEVO (V4 paso 2) posición: faltan 7 bytes
+   if (codigo == CODIGO_POSICION) {                    // Posición: faltan 7 bytes
       uint8_t resto[7];                                // x alto, x bajo, y alto, y bajo, z alto, z bajo, checksum
       int leidos = mySerial.readBytes(resto, 7);
       if (leidos < 7) {
@@ -339,7 +377,7 @@ String recibirCompacto(int cabecera) {
       }
       return "6:" + String(x) + ":" + String(y) + ":" + String(z);
    }
-   if (codigo == CODIGO_TH) {                          // NUEVO (V4 paso 3) T/H: faltan 5 bytes
+   if (codigo == CODIGO_TH) {                          // T/H: faltan 5 bytes
       uint8_t resto[5];                                // t alto, t bajo, h alto, h bajo, checksum
       if (!leerResto(cabecera, resto, 5)) {
          return "8:";                                  // incompleto o checksum mal
@@ -351,7 +389,7 @@ String recibirCompacto(int cabecera) {
       }
       return "1:" + String(t) + ":" + String(h);       // el mismo texto de siempre: "1:28.10:36.00"
    }
-   if (codigo == CODIGO_ACK) {                         // NUEVO (V4 paso 3) confirmación: faltan 2 bytes
+   if (codigo == CODIGO_ACK) {                         // Confirmación: faltan 2 bytes
       uint8_t resto[2];                                // código de la orden, checksum
       if (!leerResto(cabecera, resto, 2)) {
          return "8:";
@@ -361,7 +399,7 @@ String recibirCompacto(int cabecera) {
       }
       return "7:" + String(resto[0]);
    }
-   if (codigo == CODIGO_LATIDO) {                      // NUEVO (V4 paso 3) latido: falta 1 byte
+   if (codigo == CODIGO_LATIDO) {                      // Latido: falta 1 byte
       uint8_t resto[1];                                // solo el checksum
       if (!leerResto(cabecera, resto, 1)) {
          return "8:";
@@ -372,7 +410,7 @@ String recibirCompacto(int cabecera) {
    return "8:";                                        // código que todavía no sabemos leer
 }
 
-// --- NUEVO (V4 paso 2) LEER ENTERO 16: junta 2 bytes en un entero con signo ---
+// --- LEER ENTERO 16: junta 2 bytes en un entero con signo ---
 // parámetros: alto = byte de arriba; bajo = byte de abajo
 // devuelve: el número de -32768 a 32767 (los valores >= 32768 eran negativos: se les resta 65536)
 long leerEntero16(uint8_t alto, uint8_t bajo) {
@@ -391,7 +429,7 @@ void enviarMensaje(String mensaje) {
    mySerial.println(checksum);
 }
 
-// --- NUEVO (V4 paso 3) LEER RESTO: lee los bytes que faltan de un mensaje binario y comprueba el checksum ---
+// --- LEER RESTO: lee los bytes que faltan de un mensaje binario y comprueba el checksum ---
 // parámetros: cabecera = primer byte (ya leído); resto = vector donde se guardan los bytes;
 //             n = bytes que faltan (el último es el checksum)
 // devuelve: true si han llegado los n bytes y el checksum coincide; false si no
@@ -407,7 +445,7 @@ bool leerResto(int cabecera, uint8_t resto[], int n) {
    return suma % 256 == resto[n - 1];
 }
 
-// --- NUEVO (V4 paso 5) CÓDIGO DE: devuelve el código de una orden (lo de antes del primer ':') ---
+// --- CÓDIGO DE: devuelve el código de una orden (lo de antes del primer ':') ---
 // parámetro: orden = por ejemplo "12:5"; devuelve: "12" (o la orden entera si no tiene ':')
 String codigoDe(String orden) {
    int dosPuntos = orden.indexOf(':');
@@ -417,7 +455,7 @@ String codigoDe(String orden) {
    return orden.substring(0, dosPuntos);
 }
 
-// --- NUEVO (V4 paso 5) PONER EN COLA: guarda una orden hasta el turno de tierra ---
+// --- PONER EN COLA: guarda una orden hasta el turno de tierra ---
 // Si ya hay en la cola una orden con el mismo código (por ejemplo, Python la ha reintentado o el usuario
 // ha cambiado el periodo dos veces), la sustituye en vez de repetirla. Si la cola está llena, la descarta
 // (robustez: nunca se escribe fuera del vector; Python la volverá a intentar al no recibir confirmación).
@@ -435,11 +473,33 @@ void ponerEnCola(String orden) {
    }
 }
 
-// --- NUEVO (V4 paso 5) QUITAR PRIMERA: borra la primera orden de la cola y corre las demás una posición ---
+// --- QUITAR PRIMERA: borra la primera orden de la cola y corre las demás una posición ---
 // no tiene parámetros ni devuelve nada
 void quitarPrimera() {
    for (int k = 1; k < numOrdenes; k++) {
       colaOrdenes[k - 1] = colaOrdenes[k];    // cada una pasa a ocupar el sitio de la anterior
    }
    numOrdenes = numOrdenes - 1;
+}
+
+// --- LEER TARJETA: mira si hay una tarjeta en el lector y, si la hay, desbloquea el sistema ---
+// no tiene parámetros ni devuelve nada; avisa a Python con "10:1:uid" y lo muestra en el LCD
+void leerTarjeta() {
+   uint8_t uid[7];                                // número de la tarjeta: 4 o 7 bytes según el tipo
+   uint8_t largo = 0;                             // cuántos bytes tiene de verdad
+   bool hayTarjeta = nfc.readPassiveTargetID(PN532_MIFARE_ISO14443A, uid, &largo, TIEMPO_LECTURA);
+   proximaLecturaNFC = millis() + PERIODO_NFC;    // la siguiente lectura, dentro de 0,5 s
+   if (!hayTarjeta) {
+      return;                                     // no hay ninguna tarjeta encima
+   }
+
+   // juntar los 4 primeros bytes en un solo número (como leerEntero16, pero con 4 bytes)
+   unsigned long numero = 0;
+   for (int k = 0; k < 4 && k < largo; k++) {
+      numero = (numero << 8) | uid[k];            // corre lo que había un byte a la izquierda y pone el nuevo
+   }
+
+   autorizado = true;                             // a partir de ahora pasan todas las órdenes
+   Serial.println("10:1:" + String(numero));
+   escribirFila(0, "Acceso concedido");
 }
