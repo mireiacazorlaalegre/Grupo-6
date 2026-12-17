@@ -249,7 +249,7 @@ void loop() {
 
    // ----- POSICIÓN DEL SATÉLITE -----
    if (enviarPosicion && millis() >= nextUpdate) {
-      simulate_orbit(millis(), 0, 0);        // órbita ecuatorial (inclinación 0) sin rotación de la Tierra
+      simulate_orbit(millis(), radians(41.3), 1);        // órbita ecuatorial (inclinación 0) sin rotación de la Tierra
       nextUpdate = millis() + intervalPosicion;
    }
 
@@ -457,8 +457,6 @@ float calcularMedia() {
    return suma / cuantosCola;
 }
 
-// ===== NUEVO (problema 1): las dos funciones siguientes sustituyen a medirYEnviar() y enviarDistancia() =====
-
 // --- MEDIR RADAR: mide con los dos sensores y lo envía en un solo mensaje binario ---
 // parámetro: ang = ángulo del sensor 1 (0-180); el sensor 2 mira a ang + 180. No devuelve nada
 void medirRadar(int ang) {
@@ -469,7 +467,7 @@ void medirRadar(int ang) {
    enviarRadarCompacto(ang, d1, d2);
 }
 
-// --- NUEVO (V4 paso 1) ENVIAR RADAR COMPACTO: envía el radar en 5 bytes binarios ---
+// --- ENVIAR RADAR COMPACTO: envía el radar en 5 bytes binarios ---
 // [cabecera] [ang/10] [d1] [d2] [checksum]      cabecera = [1][código 4 bits][000]
 // parámetros: ang = 0-180 (múltiplo de 10); d1, d2 = distancias en cm. No devuelve nada
 void enviarRadarCompacto(int ang, float d1, float d2) {
@@ -507,7 +505,7 @@ float comprobarSensor(int sensor, float d) {
 }
 // ===== fin NUEVO (problema 1) =====
 
-// --- NUEVO (sin espacios) TEXTO ENTERO: convierte un número a texto sin decimales y SIN espacios ---
+// --- TEXTO ENTERO: convierte un número a texto sin decimales y SIN espacios ---
 // PROBLEMA: String(valor, 0) rellena con un espacio los números de una cifra ("0" -> " 0").
 // El receptor descarta los mensajes con caracteres raros (el espacio lo es), así que se perdían
 // casi todos los mensajes del radar (distancia 0 = sin eco) y muchas posiciones (z = 0).
@@ -529,7 +527,7 @@ int calcularChecksum(String mensaje) {
 }
 
 // --- ENVIAR MENSAJE: prepara "mensaje|checksum" para tierra (solo los avisos de texto: 3:, 4:media, 5:sensor) ---
-// NUEVO (V4 paso 5): antes se enviaba con print/println; ahora los mismos caracteres se guardan en la trama
+// antes se enviaba con print/println; ahora los mismos caracteres se guardan en la trama
 // parámetro: mensaje = texto con el formato "codigo:dato:dato"; no devuelve nada
 void enviarMensaje(String mensaje) {
    int checksum = calcularChecksum (mensaje);
@@ -561,7 +559,7 @@ void simulate_orbit(unsigned long millis, double inclination, int ecef) {
       y = y_ecef;
    }
 
-   // NUEVO (V4 paso 2): PROBLEMA: "6:-4512:5049:0|xxx" en texto ocupaba unos 19 bytes cada segundo
+   // PROBLEMA: "6:-4512:5049:0|xxx" en texto ocupaba unos 19 bytes cada segundo
    // (casi 3/4 del tráfico del satélite) y las órdenes de tierra chocaban con él.
    // SOLUCIÓN: se envía en binario, 8 bytes (ver enviarPosicionCompacta)
    int xKm = (int) round(x / 1000);                         // de metros a km, redondeado
@@ -570,7 +568,7 @@ void simulate_orbit(unsigned long millis, double inclination, int ecef) {
    enviarPosicionCompacta(xKm, yKm, zKm);
 }
 
-// --- NUEVO (V4 paso 2) PONER ENTERO 16: guarda un entero con signo en 2 bytes del buffer ---
+// --- PONER ENTERO 16: guarda un entero con signo en 2 bytes del buffer ---
 // parámetros: buffer = vector donde se escribe; pos = posición del primer byte; valor = -32768 a 32767
 // los negativos se guardan como 65536 + valor (así lo hace el ordenador: "complemento a 2")
 // no devuelve nada (escribe en buffer[pos] y buffer[pos + 1])
@@ -583,7 +581,7 @@ void ponerEntero16(uint8_t buffer[], int pos, int valor) {
    buffer[pos + 1] = v & 0xFF;               // byte bajo: los 8 bits de abajo
 }
 
-// --- NUEVO (V4 paso 2) ENVIAR POSICIÓN COMPACTA: envía la posición en 8 bytes binarios ---
+// --- ENVIAR POSICIÓN COMPACTA: envía la posición en 8 bytes binarios ---
 // [cabecera] [x alto][x bajo] [y alto][y bajo] [z alto][z bajo] [checksum]
 // parámetros: xKm, yKm, zKm = coordenadas en km (caben de sobra: como mucho ±6771). No devuelve nada
 void enviarPosicionCompacta(int xKm, int yKm, int zKm) {
@@ -600,7 +598,7 @@ void enviarPosicionCompacta(int xKm, int yKm, int zKm) {
    anadirATrama(buffer, 8);                             // NUEVO (V4 paso 5): antes mySerial.write: ahora se guarda hasta el turno
 }
 
-// --- NUEVO (V4 paso 3) ENVIAR COMPACTO: añade el checksum al final y envía un mensaje binario ---
+// --- ENVIAR COMPACTO: añade el checksum al final y envía un mensaje binario ---
 // (lo usan todos los mensajes binarios nuevos: así el checksum y el latido se tratan en un solo sitio)
 // parámetros: buffer = mensaje con la cabecera en buffer[0] y un hueco libre al final para el checksum;
 //             largo = bytes del mensaje SIN contar el checksum. No devuelve nada
@@ -613,7 +611,7 @@ void enviarCompacto(uint8_t buffer[], int largo) {
    anadirATrama(buffer, largo + 1);                     // NUEVO (V4 paso 5): antes mySerial.write: ahora se guarda hasta el turno
 }
 
-// --- NUEVO (V4 paso 3) ENVIAR T/H COMPACTO: [cabecera][t alto][t bajo][h alto][h bajo][checksum] ---
+// --- ENVIAR T/H COMPACTO: [cabecera][t alto][t bajo][h alto][h bajo][checksum] ---
 // t y h se envían en décimas como enteros de 16 bits (28.1 ºC -> 281), así no hacen falta decimales
 // parámetros: t = temperatura (ºC); h = humedad (%). No devuelve nada
 void enviarTHCompacto(float t, float h) {
@@ -624,7 +622,7 @@ void enviarTHCompacto(float t, float h) {
    enviarCompacto(buffer, 5);                           // añade el checksum (byte 5) y envía
 }
 
-// --- NUEVO (V4 paso 3) ENVIAR ACK COMPACTO: [cabecera][codigo][checksum] ---
+// --- ENVIAR ACK COMPACTO: [cabecera][codigo][checksum] ---
 // parámetro: codigo = código de la orden que se confirma (1-12). No devuelve nada
 void enviarAckCompacto(int codigo) {
    uint8_t buffer[3];
