@@ -1359,6 +1359,7 @@ for grado in range(0, 361, 5):
     circY.append(6771 * math.sin(a) * math.cos(inclinacion))   # inclinamos el círculo
     circZ.append(6771 * math.sin(a) * math.sin(inclinacion))   # ahora sube y baja en altura
 axOrbita.plot(circX, circY, circZ, color="white", linestyle="--", linewidth=1, zorder=2)
+axOrbita.plot([6400 * math.cos(math.radians(41.3)) * math.cos(math.radians(2.0))], [6400 * math.cos(math.radians(41.3)) * math.sin(math.radians(2.0))], [6400 * math.sin(math.radians(41.3))], "o", color=C_MEDIA, markersize=6, zorder=4)   # Castelldefels
 
 lineaOrbita, = axOrbita.plot([], [], [], color=C_HUM, linewidth=2, zorder=3)     # trayectoria reciente
 puntoSatelite, = axOrbita.plot([], [], [], 'o', color="#FFD93D", markersize=8, zorder=4)   # satélite ahora (encima de todo)
