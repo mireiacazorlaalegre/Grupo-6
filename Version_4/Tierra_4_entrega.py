@@ -12,14 +12,14 @@
 #    8:             mensaje corrupto (el checksum no coincide)
 #    9:             "cambio": el satélite lo envía al final de cada trama (también sirve de latido)
 #
-#  NUEVO (NFC) Arduino de tierra -> PC (lo genera el lector NFC de tierra, no el satélite)
+#   (NFC) Arduino de tierra -> PC (lo genera el lector NFC de tierra, no el satélite)
 #    10:1:uid       se ha pasado una tarjeta: se desbloquean INICIAR y el resto de controles
 #    10:2           el lector NFC no responde
 #
 #  Cada orden se envía una vez y se guarda en "pendientes" hasta que llega su "7:codigo".
 #  Si no llega en TIEMPO_ACK s se reenvía (máximo MAX_INTENTOS intentos); después se avisa al usuario.
 #
-#  NUEVO (V4 paso 5) PROTOCOLO POR TURNOS: el Arduino de tierra guarda las órdenes en una cola y solo las
+# PROTOCOLO POR TURNOS: el Arduino de tierra guarda las órdenes en una cola y solo las
 #  envía al satélite en su turno (justo después de cada "cambio"). Python no cambia su forma de enviar;
 #  solo espera más la confirmación, porque ahora llega en la trama siguiente del satélite.
 #
@@ -36,7 +36,7 @@
 #    10:            parar envío de la posición
 #    11:            reanudar envío de la posición
 #    12:segundos    nuevo periodo de envío de la posición (1-60 s)
-#    13:            NUEVO (V4 paso 5): "nada, te toca" (lo envía el Arduino de tierra, no Python)
+#    13:             "nada, te toca" (lo envía el Arduino de tierra, no Python)
 #
 #  Registro de eventos (fichero registro_eventos.txt, una línea por evento)
 #    formato de cada línea:   AAAA-MM-DD HH:MM:SS;Tipo;Descripción
@@ -302,6 +302,9 @@ def recepcion():
             escribir_terminal("← " + linea, "entra")           # mensaje del satélite
             partes = linea.split(':')                         
             codigo = int(partes[0])                           # el primer trozo es el código
+            if not hilo_iniciado and codigo != 7 and codigo != 10:
+                continue                                      # antes de INICIAR solo interesan las
+                                                              # confirmaciones (7) y el lector NFC (10)
             if codigo != 10:
                 ultimo_mensaje = time.time()                  # mensaje válido: la conexión funciona
             if codigo == 10:
@@ -388,6 +391,40 @@ def recepcion():
             if cerrando:                                      # se está cerrando la ventana: el hilo termina sin error
                 return
             time.sleep(1)                                     # si no, espera y vuelve a intentarlo (avisará la alarma de conexión)
+
+
+# --- ÓRBITA PREVISTA: círculo de la órbita en la que está ahora el satélite ---
+#     parámetros: punto -> última posición [x, y, z] (km); anterior -> la de antes (para saber si sube o baja)
+#     devuelve: tres listas (xs, ys, zs) con los puntos del círculo
+R_ORBITA = 6771                                   # radio de la órbita (km): 6371 + 400
+INCLINACION = math.radians(41.3)                  # misma inclinación que el satélite (latitud de Castelldefels)
+def orbita_prevista(punto, anterior):
+    # 1) ¿en qué punto de la vuelta está? (el ángulo "a" de simulate_orbit)
+    s = punto[2] / (R_ORBITA * math.sin(INCLINACION))    # sin(a), sacado de z = R·sin(a)·sin(i)
+    if s > 1:                                            # por el redondeo a km puede pasarse un poco
+        s = 1
+    if s < -1:
+        s = -1
+    c = math.sqrt(1 - s * s)                             # cos(a), de momento positivo
+    if punto[2] < anterior[2]:                           # z baja: está en la mitad de la vuelta con cos(a) < 0
+        c = -c
+    a = math.atan2(s, c)                                 # el ángulo a partir de su seno y su coseno
+    # 2) ¿cuánto ha girado la órbita? (el theta del satélite)
+    x0 = R_ORBITA * math.cos(a)                          # dónde estaría sin girar
+    y0 = R_ORBITA * math.sin(a) * math.cos(INCLINACION)
+    giro = math.atan2(punto[1], punto[0]) - math.atan2(y0, x0)   # diferencia de longitud = giro
+    # 3) el círculo de siempre, girado ese ángulo (como x_ecef / y_ecef en el satélite)
+    xs = []
+    ys = []
+    zs = []
+    for grado in range(0, 361, 5):
+        a = math.radians(grado)
+        x = R_ORBITA * math.cos(a)
+        y = R_ORBITA * math.sin(a) * math.cos(INCLINACION)
+        xs.append(x * math.cos(giro) - y * math.sin(giro))
+        ys.append(x * math.sin(giro) + y * math.cos(giro))
+        zs.append(R_ORBITA * math.sin(a) * math.sin(INCLINACION))
+    return xs, ys, zs
 
 
 # --- DIBUJAR: números, gráficas y alarmas (se repite cada 0,5 s) ---
@@ -513,6 +550,11 @@ def dibujar():
         ys.append(punto[1])
         zs.append(punto[2])
     lineaOrbita.set_data_3d(xs, ys, zs)               # trayectoria reciente
+    if len(puntos) >= 2:                              # hacen falta dos puntos para saber si sube o baja
+        cx, cy, cz = orbita_prevista(puntos[-1], puntos[-2])
+        lineaPrevista.set_data_3d(cx, cy, cz)
+    else:
+        lineaPrevista.set_data_3d([], [], [])         # sin datos: sin línea
     if len(puntos) > 0:
         puntoSatelite.set_data_3d([xs[-1]], [ys[-1]], [zs[-1]])   # último punto
     else:
@@ -626,9 +668,9 @@ def hay_acceso():
     if estado_nfc == NFC_OK:
         return True
     if estado_nfc == NFC_FALLO:
-        mensaje.config(text="⚠ El lector NFC no responde: revisa sus cables y reinicia", fg=C_ALARMA)
+        mensaje.config(text=" El lector NFC no responde:", fg=C_ALARMA)
     else:
-        mensaje.config(text="🔒 Pasa una tarjeta por el lector NFC", fg=C_ALARMA)
+        mensaje.config(text=" Pasa una tarjeta por el lector NFC", fg=C_ALARMA)
     return False
 
 
@@ -637,15 +679,16 @@ def vigilar_nfc():
     if nfc_cambiado:
         nfc_cambiado = False
         if estado_nfc == NFC_OK:
-            botonIniciar.config(text="▶  INICIAR", bg=C_RADAR)
+            botonIniciar.config(text=" INICIAR", bg=C_RADAR)
             estadoBloqueo.config(text="ACCESO CONCEDIDO", fg=C_RADAR)
             textoBloqueo.config(text="Abriendo el panel de control...", fg="white")
             window.after(1500, bloqueo.destroy)
             mensaje.config(text="Acceso concedido: ya puedes pulsar INICIAR", fg=C_RADAR)
+            parar_al_arrancar()          # ahora sí llegan (el Arduino de tierra ya está autorizado)
         elif estado_nfc == NFC_FALLO:
             botonIniciar.config(text="⚠  LECTOR NFC", bg=C_ALARMA)
-            textoBloqueo.config(text="El lector NFC no responde: revisa sus cables y reinicia", fg=C_ALARMA)
-            mensaje.config(text="⚠ El lector NFC no responde: revisa sus cables y reinicia", fg=C_ALARMA)
+            textoBloqueo.config(text="El lector NFC no responde:", fg=C_ALARMA)
+            mensaje.config(text="⚠ El lector NFC no responde: ", fg=C_ALARMA)
     window.after(300, vigilar_nfc)
 
 
@@ -986,9 +1029,9 @@ window.title("Estación de Tierra")
 window.geometry("1400x960")                 # sitio para la fila de observaciones
 window.configure(bg=FONDO)
 
-# ======================================================================
+
 #  INTERFAZ NUEVA: se va construyendo aquí, paso a paso
-# ======================================================================
+
 
 # --- PONER ESTRELLAS: fondo de estrellas detrás de todo lo que haya en un marco ---
 #     parámetros: padre (el marco), color (de fondo), cuantas (número de estrellas)
@@ -1132,7 +1175,6 @@ botonMediaSatelite = bordeMediaSatelite.boton    # marcarModoMedia() le cambia e
 bordeMediaTierra = crear_boton(filaMedia, "TIERRA", C_APLICAR, MediaTierraClick, 10)
 bordeMediaTierra.pack(side=RIGHT)
 botonMediaTierra = bordeMediaTierra.boton
-
 # controles del radar
 controlesRadar = Frame(zonaControles, bg=PANEL)
 filaInterruptorR = Frame(controlesRadar, bg=PANEL)
@@ -1412,17 +1454,8 @@ if foto is not None:
 else:
     axOrbita.plot_surface(np.array(tierraX), np.array(tierraY), np.array(tierraZ), color="#2E6FBF", linewidth=0, zorder=1)
 
-# Órbita completa: línea discontinua
-circX = []
-circY = []
-circZ = []
-inclinacion = math.radians(41.3)                  # misma inclinación que el satélite (latitud de Castelldefels)
-for grado in range(0, 361, 5):
-    a = math.radians(grado)
-    circX.append(6771 * math.cos(a))
-    circY.append(6771 * math.sin(a) * math.cos(inclinacion))   # inclinamos el círculo
-    circZ.append(6771 * math.sin(a) * math.sin(inclinacion))   # ahora sube y baja en altura
-axOrbita.plot(circX, circY, circZ, color="white", linestyle="--", linewidth=1, zorder=2)
+# Órbita prevista: línea discontinua que pasa por la posición actual del satélite (la mueve dibujar())
+lineaPrevista, = axOrbita.plot([], [], [], color="white", linestyle="--", linewidth=1, zorder=2)
 axOrbita.plot([6400 * math.cos(math.radians(41.3)) * math.cos(math.radians(2.0))], [6400 * math.cos(math.radians(41.3)) * math.sin(math.radians(2.0))], [6400 * math.sin(math.radians(41.3))], "o", color=C_MEDIA, markersize=6, zorder=4)   # Castelldefels
 
 lineaOrbita, = axOrbita.plot([], [], [], color=C_HUM, linewidth=2, zorder=3)     # trayectoria reciente
@@ -1473,7 +1506,6 @@ cargar_eventos()                                   # eventos guardados en sesion
 window.protocol("WM_DELETE_WINDOW", cerrar)
 threadRecepcion = threading.Thread(target=recepcion, daemon=True)   # el hilo arranca ya, para leer las confirmaciones
 threadRecepcion.start()
-window.after(4000, parar_al_arrancar)              # 4 s: lo que tarda el Arduino de tierra en reiniciarse
 actualizar_terminal()                              # empieza a escribir en la terminal
 vigilar_nfc()
 dibujar()                                       
