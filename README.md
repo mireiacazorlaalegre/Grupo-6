@@ -160,11 +160,9 @@ El Arduino de tierra muestra el estado del sistema *sin necesidad de ordenador*.
 - La fila del radar *solo se reescribe si cambia*, para que la pantalla no parpadee.
 - El fallo de un sensor de distancia se borra solo cuando pasan 2 s sin recibir otro 5:n, así que el LCD sabe cuándo el sensor vuelve a funcionar.
 
-### 3. 📡 Protocolo por turnos ("cambio", como un walkie-talkie)
+### 3. Protocolo por turnos 
 
 *El problema que encontramos:* el LoRa *no oye mientras transmite* y es lento (unos 0,6 s por mensaje). El satélite y tierra hablaban cada uno cuando quería, se pisaban y *se perdían casi todas las órdenes*.
-
-*La guía* propone reconfigurar los chips LoRa (identificador o frecuencia). Ese cambio sirve contra las *interferencias de otros grupos, pero **no contra los choques entre nuestros dos equipos*. Por eso diseñamos nuestro propio protocolo de turnos:
 
 1. El satélite *no envía nada en el momento*: todo lo que genera (T/H, radar, posición, confirmaciones, avisos) lo guarda en un vector trama[60].
 2. En su turno envía *la trama entera de una vez* y la cierra con un *"cambio"* (código 9). A partir de ese momento *tiene prohibido transmitir*.
@@ -180,14 +178,14 @@ TIERRA:                                      ── 300 ms ── "4:|xxx" ─�
 - El "cambio" también sirve de *latido*: si tierra no recibe nada en 12 s, salta la alarma de fallo de conexión.
 - Si la trama se llena, el mensaje se descarta con aviso y nunca se escribe fuera del vector.
 
-### 4. ✅ Confirmación de órdenes (ACK) con reintentos
+### 4. Confirmación de órdenes (ACK) con reintentos
 
 *Qué hace:* cada orden que llega bien al satélite se confirma con un mensaje 7:codigo.
 - Python guarda las órdenes en pendientes y solo deja *una orden "en el aire"* a la vez.
-- Si la confirmación no llega en *5 s, la reenvía, **hasta 5 intentos. Después avisa al usuario: *"⚠️ El satélite no confirma la orden X tras 5 intentos".
+- Si la confirmación no llega en *5 s, la reenvía, **hasta 5 intentos. Después avisa al usuario: *" El satélite no confirma la orden X tras 5 intentos".
 - Las órdenes también llevan *checksum* de tierra al satélite. Si una orden llega estropeada, el satélite la ignora y no la confirma, así que Python la reenvía.
 
-### 5. 🎯 Radar de 360° con dos sensores
+### 5. Radar de 360° con dos sensores
 
 La guía usa un solo HC-SR04. Nosotros montamos *dos sensores espalda con espalda* sobre el servo: el sensor 1 cubre de 0 a 180° y el sensor 2 de 180 a 360°. Con un barrido de 180° del servo vemos *toda la vuelta*.
 - *Modo rastreo:* barrido continuo, con una medida cada 20°.
@@ -196,7 +194,7 @@ La guía usa un solo HC-SR04. Nosotros montamos *dos sensores espalda con espald
 - *Robustez:* se distingue "no hay eco" (no hay ningún objeto) de "el sensor no responde". Con 3 fallos seguidos de un sensor se avisa a tierra con 5:1 o 5:2.
 - El servo se suelta (detach()) cuando el radar está parado, así *no tiembla*. Usamos PWMServo en lugar de Servo.h porque esta última da problemas con SoftwareSerial.
 
-### 6. 🌍 Órbita en 3D realista
+### 6. Órbita en 3D realista
 
 La guía (reto 7.3) propone la órbita en 3D. Nosotros además:
 - pintamos la Tierra con una *foto real* (MapOfEarth.jpg), proyectada sobre la esfera punto a punto;
@@ -204,18 +202,17 @@ La guía (reto 7.3) propone la órbita en 3D. Nosotros además:
 - marcamos *Castelldefels* con un punto amarillo sobre la superficie;
 - dejamos *girar la vista con el ratón* y ponemos un fondo de estrellas.
 
-*Robustez:* si falta la foto, la Tierra se dibuja azul y el programa no se cae.
 
-### 7. 🧮 Media de temperatura: en el satélite o en tierra
+### 7.  Media de temperatura: en el satélite o en tierra
 
 El usuario elige *dónde se calcula la media* de las 10 últimas temperaturas, con la orden 5:1 (satélite) o 5:0 (tierra). Las dos versiones usan una *cola circular. Si el satélite debería enviar la media y no lo hace durante 3 lecturas seguidas, la interfaz avisa y **reenvía la orden sola*.
 
-### 8. 🖥️ Interfaz nueva
+### 8. Interfaz nueva
 
 - Estilo "centro de control" con fondo de estrellas, *tarjetas* con los valores grandes y una *fila de estados* con punto de color (sensor T/H, radar, media, conexión).
 - *Interruptores ON/OFF* en lugar de dos botones PARAR y REANUDAR.
 - *Terminal integrada* que muestra en colores los mensajes que entran (←), los que salen (→) y los eventos. Guarda las últimas 200 líneas.
-- *Barra de mensajes* que explica cada acción y cada error de entrada. Por ejemplo: "⚠️ Orientación: tiene que ser múltiplo de 10" o "⚠️ Límite: debe estar entre 0 y 50 °C".
+- *Barra de mensajes* que explica cada acción y cada error de entrada. Por ejemplo: " Orientación: tiene que ser múltiplo de 10" o " Límite: debe estar entre 0 y 50 °C".
 - *Registro de eventos* en una ventana aparte, con filtros por fecha, por tipo y un botón "Hoy".
 
 ### 9. 🔧 Test de voltaje del LoRa
@@ -226,7 +223,7 @@ test_voltaje.ino convierte el Arduino en un *voltímetro* para diagnosticar el m
 
 ---
 
-## 📦 Reto 7.1 de la guía: comunicaciones más ligeras
+##  Reto 7.1 de la guía: comunicaciones más ligeras
 
 Los mensajes *del satélite a tierra* que se envían más a menudo pasan de *texto a binario*:
 
@@ -250,9 +247,6 @@ Los mensajes *del satélite a tierra* que se envían más a menudo pasan de *tex
 ---
 
 
-**Diseño 3D del tierra**
-
-
 
 ## Delcaración del uso de la IA
 ### Versión 1
@@ -266,7 +260,6 @@ En la segunda versión de este proyecto hemos vuelto a utilizar herramientas de 
 Para esta tercera versión del proyecto, hemos recurrido a la inteligencia artificial en diferentes momentos del desarrollo, principalmente como herramienta de apoyo para superar dificultades técnicas y mejorar el resultado final. Uno de los aspectos en los que más nos ha ayudado ha sido con el LoRa, ya que inicialmente tuvimos problemas para establecer una comunicación correcta: primero no conseguíamos que detectara la información y, posteriormente, tampoco conseguia recibirla. Gracias a la IA pudimos investigar posibles causas y encontrar soluciones a los errores que iban apareciendo. También nos ha servido de ayuda para trabajar con fragmentos de código más complejos, entender mejor su funcionamiento y agilizar la resolución de problemas. Por último, la hemos utilizado para reorganizar y perfeccionar la interfaz, buscando una distribución más coherente de los elementos y una presentación más clara.
 
 
-
-
+### Versión 4
 
 
