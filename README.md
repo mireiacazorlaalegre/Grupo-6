@@ -7,7 +7,7 @@ Proyecto de Ciencias de la Computación
 | Miembro | Parte principal |
 | --- | --- |
 | Ane Badiola García | Interfaz visual, sensor HC-SR04 y servo |
-| Jan | Montaje Arduino, protocolo de aplicación |
+| Jan Sancho Banús | Montaje Arduino, protocolo de aplicación |
 | Mireia Cazorla Alegre | GitHub, media de temperatura, cola circular |
 
 ## Descripción del sistema
