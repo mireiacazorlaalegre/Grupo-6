@@ -174,13 +174,8 @@ El Arduino de tierra muestra el estado del sistema *sin necesidad de ordenador*.
 
 1. El satélite *no envía nada en el momento*: todo lo que genera (T/H, radar, posición, confirmaciones, avisos) lo guarda en un vector trama[60].
 2. En su turno envía *la trama entera de una vez* y la cierra con un *"cambio"* (código 9). A partir de ese momento *tiene prohibido transmitir*.
-3. Tierra contesta *una sola vez: con la primera orden de su cola o con 13: ("nada, te toca"*).
+3. Tierra contesta *una sola vez: con la primera orden de su cola o con 13: 
 4. Si la respuesta de tierra se pierde, el satélite *recupera el turno solo* a los 3 s (ESPERA_MAX). Así *el sistema nunca se queda bloqueado*.
-
-
-SATÉLITE:  [T/H][radar][posición][ACK][CAMBIO] ─────────────────── [T/H][radar][CAMBIO] ...
-TIERRA:                                      ── 300 ms ── "4:|xxx" ──
-
 
 - Las órdenes del PC esperan en una *cola de 8 órdenes* en el Arduino de tierra. Si llega una orden con el mismo código que otra que ya está esperando, *la sustituye* en vez de repetirla.
 - El "cambio" también sirve de *latido*: si tierra no recibe nada en 12 s, salta la alarma de fallo de conexión.
