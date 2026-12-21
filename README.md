@@ -67,58 +67,67 @@ Las carpetas Version_1 y Version_2 contienen los códigos y los tests de las ver
 
 ## Protocolo de aplicación
 
-## Protocolo de aplicación
-
-Cada mensaje es una línea de texto con el formato **codigo:dato:dato|checksum**.
-
-El **checksum** es la suma de los códigos de todos los caracteres que hay antes del '|', truncada a un byte (el resto de dividir entre 256). Por ejemplo: **3:|109** ('3' = 51, ':' = 58). El que recibe vuelve a calcularlo y, si no coincide, descarta el mensaje.
-
 **Satélite → Tierra**
 
-- **1:temp:hum** — temperatura (°C) y humedad (%)
-- **2:ang:d1:d2** — distancias (cm, sin decimales): sensor 1 en el ángulo "ang" (0–180°) y sensor 2 en ang + 180°; 0 = sin eco
-- **3:** — fallo del sensor de temperatura/humedad
-- **4:media** — media de las 10 últimas temperaturas (solo si la calcula el satélite)
-- **5:sensor** — fallo del sensor de distancia 1 o 2
-- **6:x:y:z** — posición del satélite (km, sin decimales)
-- **7:codigo** — confirmación: "he recibido bien la orden con ese código"
-- **9:** — latido: solo se envía si en 2 s no ha salido ningún otro mensaje
+| Código | Formato | Significado |
+|---|---|---|
+| 1 | binario, 6 B | Temperatura y humedad |
+| 2 | binario, 5 B | Radar: ángulo, distancia del sensor 1 y del sensor 2 |
+| 3 | `3:` | Fallo del sensor T/H |
+| 4 | `4:media` | Media calculada en el satélite |
+| 5 | `5:sensor` | Fallo del sensor de distancia 1 o 2 |
+| 6 | binario, 8 B | Posición x, y, z (km) |
+| 7 | binario, 3 B | Confirmación de la orden con ese código |
+| 8 | `8:` | Mensaje corrupto (lo genera tierra) |
+| 9 | binario, 2 B | **Cambio**: fin de la trama, te toca (y latido) |
 
-**Arduino de tierra → PC**
+**Tierra → Satélite** (texto con checksum: `codigo:dato|checksum`)
 
-- Reenvía los mensajes del satélite **sin el checksum** cuando el checksum es correcto.
-- **8:** — mensaje corrupto: ha llegado un mensaje cuyo checksum no coincide.
+| Orden | Significado |
+|---|---|
+| `1:s` | Periodo de T/H (1-60 s) |
+| `2:g` | Orientación fija del radar (0-350°, múltiplo de 10) |
+| `3:` / `4:` | Parar / reanudar T/H |
+| `5:1` / `5:0` | Media en el satélite / en tierra |
+| `6:` / `7:` | Parar / reanudar radar |
+| `8:ms` | Velocidad del radar (15-200 ms por grado) |
+| `9:` | Modo rastreo (barrido) |
+| `10:` / `11:` | Parar / reanudar posición |
+| `12:s` | Periodo de la posición (1-60 s) |
+| `13:` | "Nada, te toca" (lo envía el Arduino de tierra) |
 
-**Tierra → Satélite**
+**Arduino de tierra → PC:** `10:1:uid` (tarjeta leída) y `10:2` (fallo del lector NFC).
 
-- **1:segundos** — nuevo periodo de envío de T/H (1–60 s)
-- **2:grados** — orientación fija del radar (0–350°, múltiplo de 10)
-- **3:** / **4:** — parar / reanudar el envío de T/H
-- **5:1** / **5:0** — la media la calcula el satélite (1) o tierra (0)
-- **6:** / **7:** — parar / reanudar el radar
-- **8:milisegundos** — nuevo periodo del radar (15–200 ms por grado)
-- **9:** — modo rastreo: el radar vuelve a hacer el barrido
-- **10:** / **11:** — parar / reanudar el envío de la posición
-- **12:segundos** — nuevo periodo de envío de la posición (1–60 s)
+---
 
-**Satélite → Tierra**
+## Montaje hardware
 
-- **1:temp:hum** — temperatura (°C) y humedad (%)
-- **2:angulo:dist** — distancia (cm) medida en un ángulo (0–360°); 0 = sin eco
-- **3:** — fallo del sensor de temperatura/humedad
-- **4:media** — media de las 10 últimas temperaturas (solo si la calcula el satélite)
-- **5:sensor** — fallo del sensor de distancia 1 o 2
-- **9:** — latido (cada 2 s): la conexión sigue viva
+**Satélite**
 
-**Tierra → Satélite**
+| Componente | Pines |
+|---|---|
+| DHT11 | 2 |
+| HC-SR04 sensor 1 (0-180°) | TRIG 4, ECHO 5 |
+| HC-SR04 sensor 2 (180-360°) | TRIG 6, ECHO 7 |
+| Servo (PWMServo) | 9 |
+| LoRa | RX 10, TX 11 (con divisor de tensión) |
+| LED | 12 |
 
-- **1:segundos** — nuevo periodo de envío de T/H (1–60 s)
-- **2:grados** — orientación fija del radar (0–350°, múltiplo de 10)
-- **3:** / **4:** — parar / reanudar el envío de T/H
-- **5:1** / **5:0** — la media la calcula el satélite (1) o tierra (0)
-- **6:** / **7:** — parar / reanudar el radar
-- **8:milisegundos** — nuevo periodo del radar (15–200 ms por grado)
-- **9:** — modo rastreo: el radar vuelve a hacer el barrido
+**Estación de tierra**
+
+| Componente | Pines |
+|---|---|
+| LCD 16×2 | RS 7, E 6, D4 5, D5 4, D6 3, D7 2 |
+| Lector NFC PN532 (I2C) | SDA A4, SCL A5, IRQ 8, RST 9 |
+| LoRa | RX 10, TX 11 (con divisor de tensión) |
+| LED | 12 |
+
+1. Conecta los dos Arduinos y pon el puerto correcto en `device = 'COM5'` dentro de `Tierra_DEF_4.py`.
+2. Instala las librerías: `pip install pyserial matplotlib numpy`. En Arduino hacen falta `DHT`, `PWMServo` y `Adafruit_PN532`.
+3. Ejecuta `Tierra_DEF_4.py`: aparece la pantalla de bloqueo.
+4. **Pasa la tarjeta por el lector NFC** → *"ACCESO CONCEDIDO"*.
+5. Pulsa **▶ INICIAR**: arrancan la T/H, el radar y, cuando los dos están confirmados, la posición.
+
 
 ## Funcionalidades extra
 
@@ -126,12 +135,11 @@ El **checksum** es la suma de los códigos de todos los caracteres que hay antes
 
 Sin pasar una tarjeta por el lector, *nadie puede dar órdenes al satélite. La interfaz arranca tapada por una **pantalla de bloqueo* que pide la tarjeta. Al pasarla aparece "ACCESO CONCEDIDO" y se desbloquea el panel de control. Serivrá para maximizar la seguridad del sistema de tierra.
 
-*Cómo funciona:*
 - El PN532 va conectado al *Arduino de tierra* por *I2C* (A4 = SDA, A5 = SCL, IRQ en el pin 8 y RST en el pin 9).
 - Cada 0,5 s el Arduino mira si hay una tarjeta. Solo espera 50 ms en cada lectura para *no perder mensajes del LoRa* mientras tanto.
 - El *bloqueo es doble*:
   - En el *Arduino de tierra*: mientras autorizado sea false, descarta cualquier orden que llegue del PC. El bloqueo no se salta ni tocando el Python.
-  - En *Python: todos los botones e interruptores pasan antes por hay_acceso(). Sin tarjeta no se envía nada y aparece el aviso *"🔒 Pasa una tarjeta por el lector NFC".
+  - En *Python: todos los botones e interruptores pasan antes por hay_acceso(). Sin tarjeta no se envía nada y aparece el aviso *" Pasa una tarjeta por el lector NFC".
 - Nuevos mensajes *Arduino de tierra → PC* (no vienen del satélite):
 
 | Mensaje | Significado |
