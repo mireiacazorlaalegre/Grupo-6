@@ -218,7 +218,7 @@ El usuario elige *dónde se calcula la media* de las 10 últimas temperaturas, c
 - *Barra de mensajes* que explica cada acción y cada error de entrada. Por ejemplo: " Orientación: tiene que ser múltiplo de 10" o " Límite: debe estar entre 0 y 50 °C".
 - *Registro de eventos* en una ventana aparte, con filtros por fecha, por tipo y un botón "Hoy".
 
-### 9. 🔧 Test de voltaje del LoRa
+### 9. Test de voltaje del LoRa
 
 test_voltaje.ino convierte el Arduino en un *voltímetro* para diagnosticar el montaje del LoRa:
 - *A0:* salida del divisor de tensión que va al RXD del LoRa (debe dar unos 3,3 V).
