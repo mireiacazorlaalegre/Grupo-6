@@ -126,7 +126,7 @@ Las carpetas Version_1 y Version_2 contienen los códigos y los tests de las ver
 2. Instala las librerías: `pip install pyserial matplotlib numpy`. En Arduino hacen falta `DHT`, `PWMServo` y `Adafruit_PN532`.
 3. Ejecuta `Tierra_DEF_4.py`: aparece la pantalla de bloqueo.
 4. **Pasa la tarjeta por el lector NFC** → *"ACCESO CONCEDIDO"*.
-5. Pulsa **▶ INICIAR**: arrancan la T/H, el radar y, cuando los dos están confirmados, la posición.
+5. Pulsa **INICIAR**: arrancan la T/H, el radar y, cuando los dos están confirmados, la posición.
 
 
 ## Funcionalidades extra
