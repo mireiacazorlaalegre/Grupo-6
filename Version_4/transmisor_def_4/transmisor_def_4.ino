@@ -546,7 +546,7 @@ void simulate_orbit(unsigned long millis, double inclination, int ecef) {
    double z = r * sin(angle) * sin(inclination);            // coordenada Z (m)
 
    if (ecef) {
-      double theta = radians(2.0 - 90.0);   // giro fijo para que pase por Castelldefels (sin el giro de la Tierra: siempre la misma órbita)
+      double theta = EARTH_ROTATION_RATE * time;
       double x_ecef = x * cos(theta) - y * sin(theta);
       double y_ecef = x * sin(theta) + y * cos(theta);
       x = x_ecef;

@@ -86,11 +86,16 @@ unsigned long proximaLecturaNFC = 0;   // momento de la siguiente lectura
 const long PERIODO_NFC = 500;          // se mira si hay tarjeta cada 0,5 s
 const int TIEMPO_LECTURA = 50;         // ms que se espera a una tarjeta en cada lectura (así no se pierden mensajes del LoRa)
 
-// ---------- LED ----------
-const int led1 = 12;                   // parpadea al recibir T/H o fallo de sensor
-bool stateLed1 = LOW;
-const long interval2 = 200;            // LED encendido 0,2 s
-unsigned long nextMillis2;             // momento de apagar el LED
+// ---------- LEDs ----------
+// NUEVO (3 LEDs) PROBLEMA: con un solo LED no se distinguía si llegaban datos, si se había dado una orden o si había un error.
+// SOLUCIÓN: un LED para cada cosa. Antes: led1, stateLed1 y nextMillis2 (un solo LED en el pin 12)
+const int NUM_LEDS = 3;
+const int VERDE = 0;                   // posición de cada LED en los vectores
+const int AMARILLO = 1;
+const int ROJO = 2;
+const int pinesLed[NUM_LEDS] = {12, A1, A0};   // verde: llega información | amarillo: orden de la interfaz | rojo: error
+unsigned long apagarLed[NUM_LEDS] = {0, 0, 0};  // momento de apagar cada LED (0 = ya está apagado)
+const long interval2 = 200;            // cada LED se queda encendido 0,2 s
 
 // ---------- Fallo de conexión ---------- (gracias al latido siempre llega algo)
 unsigned long ultimoMensaje = 0;       // momento del último mensaje válido
@@ -116,7 +121,9 @@ void setup() {
    ponerEnCola("9:");               // y vuelve al modo rastreo, por si estaba en orientación fija
    ponerEnCola("10:");              // y para el envío de la posición
    ponerEnCola("5:0");              // y la media la vuelve a calcular tierra (como empieza Python)
-   pinMode(led1, OUTPUT);
+   for (int k = 0; k < NUM_LEDS; k++) {   // NUEVO (3 LEDs): antes pinMode(led1, OUTPUT)
+      pinMode(pinesLed[k], OUTPUT);       // A0 y A1 también sirven como salidas digitales
+   }
    Serial.setTimeout(50);              // readStringUntil espera como mucho 50 ms
    mySerial.setTimeout(50);
 
@@ -186,6 +193,7 @@ void loop() {
       lcd.setCursor(0, 1);
       lcd.print("Fallo conexion");
       mostrandoFalloConexion = true;
+      digitalWrite(pinesLed[ROJO], HIGH);   // NUEVO (3 LEDs): rojo FIJO mientras no haya conexión
    }
 
    // ----- FILA DE ABAJO: ESTADO DE LOS SENSORES DE DISTANCIA -----
@@ -198,6 +206,7 @@ void loop() {
       // Sin tarjeta, las órdenes del PC se descartan
       if (orden.length() > 0 && autorizado) {
          ponerEnCola(orden);                       // Antes enviarMensaje(orden); ahora espera su turno
+         encenderLed(AMARILLO);                    // NUEVO (3 LEDs): se ha pulsado un botón de la interfaz
       }
    }
 
@@ -218,10 +227,27 @@ void loop() {
       turnoTierra = false;                         // ya ha hablado: hasta el próximo "cambio" no puede volver a hablar
    }
 
-   // ----- APAGADO DEL LED -----
-   if (stateLed1 && millis() >= nextMillis2) {
-      stateLed1 = LOW;
-      digitalWrite(led1, stateLed1);
+   // ----- APAGADO DE LOS LEDS -----
+   revisarLeds();                                  // NUEVO (3 LEDs): antes solo se apagaba led1
+}
+
+// --- NUEVO (3 LEDs) ENCENDER LED: enciende un LED y apunta cuándo se tiene que apagar ---
+// parámetro: n = VERDE, AMARILLO o ROJO (posición en los vectores). No devuelve nada
+void encenderLed(int n) {
+   digitalWrite(pinesLed[n], HIGH);
+   apagarLed[n] = millis() + interval2;            // se apagará dentro de 0,2 s
+}
+
+// --- NUEVO (3 LEDs) REVISAR LEDS: apaga los LEDs a los que ya les ha pasado el tiempo ---
+// el rojo no se apaga mientras haya fallo de conexión (ahí tiene que estar fijo)
+// no tiene parámetros ni devuelve nada
+void revisarLeds() {
+   for (int k = 0; k < NUM_LEDS; k++) {
+      bool rojoFijo = (k == ROJO && mostrandoFalloConexion);
+      if (apagarLed[k] != 0 && millis() >= apagarLed[k] && !rojoFijo) {
+         digitalWrite(pinesLed[k], LOW);
+         apagarLed[k] = 0;                         // apagado: ya no hay que vigilarlo
+      }
    }
 }
 
@@ -317,6 +343,15 @@ void procesarMensaje(String data) {
       lcd.print("Conexion OK");
       mostrandoFalloConexion = false;
       textoFila1 = "";                          // la fila de abajo ha quedado vacía
+      digitalWrite(pinesLed[ROJO], LOW);        // NUEVO (3 LEDs): se apaga el rojo fijo
+   }
+
+   // NUEVO (3 LEDs): rojo si es un error (fallo T/H, fallo distancia o mensaje corrupto); verde si es información
+   if (data.startsWith("3:") || data.startsWith("5:") || data == "8:") {
+      encenderLed(ROJO);
+   }
+   else {
+      encenderLed(VERDE);
    }
 
    if (data == "5:1") {                         // fallo del sensor de distancia 1
@@ -328,12 +363,10 @@ void procesarMensaje(String data) {
       ultimoFalloDist2 = millis();
    }
 
-   // solo T/H (1) y fallo de sensor (3) van al LCD y encienden el LED:
+   // solo T/H (1) y fallo de sensor (3) van al LCD:
    // el radar (2) llega muy seguido y el latido (9) no aporta nada al usuario
+   // NUEVO (3 LEDs): de aquí se ha quitado el encendido de led1 (ahora lo hace el bloque de arriba)
    if (data.startsWith("1:") || data.startsWith("3:")) {
-      stateLed1 = HIGH;
-      digitalWrite(led1, stateLed1);
-      nextMillis2 = millis() + interval2;
       mostrarEnLCD(data);
    }
 }
