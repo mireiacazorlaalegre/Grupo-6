@@ -264,4 +264,3 @@ Para esta tercera versión del proyecto, hemos recurrido a la inteligencia artif
 
 
 ### Versión 4
-Para esta cuarta versión del proyecto, hemos vuelto a recurrir a la inteligencia artificial como herramienta de apoyo en determinados momentos del desarrollo, sobre todo para resolver errores y entender mejor algunas partes del código. Una de las ayudas más útiles ha sido con el LoRa, ya que muchas de las órdenes que enviábamos desde tierra no llegaban al satélite. Gracias a la IA comprendimos que el módulo no puede recibir mientras está transmitiendo, y eso nos permitió entender la causa del problema y buscar una solución. Además no ha ayudado a mejorar nuetra interfaz tal y como buscábamos y a reordenar y organizar el código.
