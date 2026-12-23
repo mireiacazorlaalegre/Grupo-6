@@ -25,9 +25,9 @@ Desde la versión 3, los dos Arduinos se comunican por radio con módulos **LoRa
 | Versión | Qué incluye | Vídeo |
 | --- | --- | --- |
 | 1 | Envío de temperatura y humedad, LCD en tierra, gráfica en tiempo real, órdenes de parar/reanudar y alarmas (fallo de sensor y de conexión) | [Ver vídeo V1](https://drive.google.com/file/d/1DW6Z_8IgxookbccRerrv29M3-voX5HDI/view?usp=sharing) |
-| 2 | Radar de 360° con servo + 2 HC-SR04, media de las 10 últimas temperaturas (cola circular) en tierra o en el satélite, alarma de temperatura media, cambio de periodos y orientación del radar desde la interfaz | ([Ver Vídeo 2](https://drive.google.com/file/d/1q4tF_KL9SYcIomtGKmw3714wYmAoL_Bu/view?usp=sharing)) |
+| 2 | Radar de 360° con servo + 2 HC-SR04, media de las 10 últimas temperaturas (cola circular) en tierra o en el satélite, alarma de temperatura media, cambio de periodos y orientación del radar desde la interfaz | [Ver Vídeo 2](https://drive.google.com/file/d/1q4tF_KL9SYcIomtGKmw3714wYmAoL_Bu/view?usp=sharing) |
 | 3 | Comunicación inalámbrica con LoRa, detección de mensajes estropeados con checksum, confirmación de órdenes con reintentos, posición del satélite en una gráfica de la órbita y registro de eventos (comandos, alarmas y observaciones) guardado en fichero y consultable con filtros | ([Ver el Vídeo 3](https://drive.google.com/file/d/1wS3wIZsHxDzEPiw07r7-wtmRMeO5uimQ/view?usp=sharing)) |
-| 4 | Mensajes binarios, protocolo por turnos, control de acceso NFC, LCD, órbita 3D, interfaz nueva | [Ver vídeo 4](ENLACE_V4) |
+| 4 | Mensajes binarios, protocolo por turnos, control de acceso NFC, LCD, órbita 3D, interfaz nueva | [Ver vídeo 4]([ENLACE_V4](https://youtu.be/w2QqpapGnCE?si=zE-nvQWGJ2Lq0nta)) |
 
 
 - **Version_3/**
